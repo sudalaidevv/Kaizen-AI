@@ -58,6 +58,7 @@ app.add_middleware(
         "https://sudalaidevv.github.io",
     ],
     allow_credentials=True,
+    allow_private_network=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
