@@ -1,0 +1,13 @@
+{
+    "model": "qwen3.5:4b",
+    "embedding_model": "nomic-embed-text",
+    "temperature": 0.3,
+    "max_tokens": 256,
+    "context_size": 2048,
+    "web_search_enabled": true,
+    "memory_enabled": true,
+    "history_enabled": true,
+    "rag_enabled": true,
+    "voice_enabled": true,
+    "keep_alive": "-1"
+}
