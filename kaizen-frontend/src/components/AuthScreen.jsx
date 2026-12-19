@@ -179,12 +179,6 @@ function AuthScreen({ apiBase, onAuthenticated }) {
 
           {error && <div className="auth-error" role="alert">{error}</div>}
 
-          {!firebaseEnabled && (
-            <div className="auth-error" role="status">
-              Firebase Console credentials are pending. Local account login remains available until they are added.
-            </div>
-          )}
-
           {authMode === "account" ? (
             <>
               <form onSubmit={submit} className="auth-form">
