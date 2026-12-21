@@ -7,5 +7,9 @@
     "python-envs.defaultEnvManager": "ms-python.python:venv",
     "python.venvPath": "${workspaceFolder}",
     "python.analysis.autoSearchPaths": true,
-    "python.analysis.indexing": true
+    "python.analysis.indexing": true,
+    "files.associations": {
+        ".github/workflows/*.yml": "yaml",
+        ".github/workflows/*.yaml": "yaml"
+    }
 }

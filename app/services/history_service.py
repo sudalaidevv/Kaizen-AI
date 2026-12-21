@@ -42,12 +42,16 @@ def _has_owner_id_column() -> bool:
     return _owner_col_supported
 
 
-def _cache_key(conversation_id: Optional[str]) -> str:
-    return conversation_id or _GLOBAL_KEY
+def _cache_key(conversation_id: Optional[str], owner_id: Optional[str] = None) -> str:
+    return f"{owner_id or '__anon__'}:{conversation_id or _GLOBAL_KEY}"
 
 
-def _append_cache(entries: List[Dict[str, str]], conversation_id: Optional[str] = None) -> None:
-    key = _cache_key(conversation_id)
+def _append_cache(
+    entries: List[Dict[str, str]],
+    conversation_id: Optional[str] = None,
+    owner_id: Optional[str] = None,
+) -> None:
+    key = _cache_key(conversation_id, owner_id)
     with _history_lock:
         if key not in _conv_history_cache:
             _conv_history_cache[key] = []
@@ -59,7 +63,7 @@ def _append_cache(entries: List[Dict[str, str]], conversation_id: Optional[str] 
 def save_chat(role: str, message: str, conversation_id: Optional[str] = None, owner_id: Optional[str] = None) -> bool:
     if not SETTINGS["history_enabled"]:
         return False
-    _append_cache([{"role": role, "message": message}], conversation_id=conversation_id)
+    _append_cache([{"role": role, "message": message}], conversation_id=conversation_id, owner_id=owner_id)
     row = {"role": role, "message": message}
     if owner_id and _has_owner_id_column():
         row["owner_id"] = owner_id
@@ -91,6 +95,7 @@ def save_chat_pair(
             {"role": "assistant", "message": assistant_message},
         ],
         conversation_id=conversation_id,
+        owner_id=owner_id,
     )
     if conversation_id:
         touch_conversation(conversation_id, first_message=user_message)
@@ -123,14 +128,14 @@ def get_chat_history(
     if not SETTINGS["history_enabled"]:
         return []
 
-    key = _cache_key(conversation_id)
+    key = _cache_key(conversation_id, owner_id)
     with _history_lock:
         if key in _conv_history_cache:
             return list(_conv_history_cache[key][-limit:])
 
-    # When conversation_id is requested and DB does not have the column yet,
-    # never pull unrelated legacy global messages into a fresh conversation.
-    if conversation_id and not _has_conversation_id_column():
+    # When conversation_id or owner_id is requested and DB does not have the column yet,
+    # never pull unrelated legacy global messages into a user's session.
+    if (conversation_id and not _has_conversation_id_column()) or (owner_id and not _has_owner_id_column()):
         with _history_lock:
             _conv_history_cache.setdefault(key, [])
         return []
@@ -155,7 +160,9 @@ def get_chat_history(
 def clear_history_cache(conversation_id: Optional[str] = None) -> None:
     with _history_lock:
         if conversation_id:
-            _conv_history_cache.pop(_cache_key(conversation_id), None)
+            suffix = f":{conversation_id}"
+            for k in [key for key in _conv_history_cache if key.endswith(suffix)]:
+                _conv_history_cache.pop(k, None)
         else:
             _conv_history_cache.clear()
 

@@ -12,6 +12,30 @@ import {
 } from "../firebase";
 import Orb from "./Orb";
 
+function formatAuthError(error, apiBase) {
+  const message = error?.message || "";
+  if (
+    error instanceof TypeError ||
+    /failed to fetch|networkerror|load failed|network request failed/i.test(message)
+  ) {
+    return `Unable to reach the KAIZEN backend (${apiBase}). Please check your internet connection or wait a moment if the server is waking up.`;
+  }
+  if (firebaseEnabled) {
+    return firebaseErrorMessage(error);
+  }
+  return message || "Authentication could not be completed.";
+}
+
+async function parseJsonSafe(response) {
+  const text = await response.text();
+  if (!text) return {};
+  try {
+    return JSON.parse(text);
+  } catch {
+    return { detail: `Server returned an unexpected response (${response.status}).` };
+  }
+}
+
 function AuthScreen({ apiBase, onAuthenticated }) {
   const [mode, setMode] = useState("login");
   const [name, setName] = useState("");
@@ -55,12 +79,12 @@ function AuthScreen({ apiBase, onAuthenticated }) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email }),
       });
-      const data = await response.json();
+      const data = await parseJsonSafe(response);
       if (!response.ok) throw new Error(data.detail || "Could not request password reset");
       if (data.reset_token) setResetToken(data.reset_token);
       setAuthMode(data.reset_token ? "reset" : "forgot-sent");
     } catch (authError) {
-      setError(firebaseEnabled ? firebaseErrorMessage(authError) : authError.message);
+      setError(formatAuthError(authError, apiBase));
     } finally {
       setLoading(false);
     }
@@ -96,7 +120,7 @@ function AuthScreen({ apiBase, onAuthenticated }) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ token: resetToken, password: newPassword }),
       });
-      const data = await response.json();
+      const data = await parseJsonSafe(response);
       if (!response.ok) throw new Error(data.detail || "Could not reset password");
       setPassword("");
       setNewPassword("");
@@ -109,7 +133,7 @@ function AuthScreen({ apiBase, onAuthenticated }) {
       setError("Password updated. Sign in with your new password.");
       return;
     } catch (authError) {
-      setError(firebaseEnabled ? firebaseErrorMessage(authError) : authError.message);
+      setError(formatAuthError(authError, apiBase));
     } finally {
       setLoading(false);
     }
@@ -131,7 +155,7 @@ function AuthScreen({ apiBase, onAuthenticated }) {
           credentials: "include",
           body: JSON.stringify({ id_token: idToken }),
         });
-        const data = await response.json();
+        const data = await parseJsonSafe(response);
         if (!response.ok) throw new Error(data.detail || "Could not verify Firebase session");
         onAuthenticated(data.session_token, data.user);
         trackFirebaseEvent(mode === "register" ? "sign_up" : "login");
@@ -147,11 +171,11 @@ function AuthScreen({ apiBase, onAuthenticated }) {
         credentials: "include",
         body: JSON.stringify(body),
       });
-      const data = await response.json();
+      const data = await parseJsonSafe(response);
       if (!response.ok) throw new Error(data.detail || "Authentication failed");
       onAuthenticated(data.session_token, data.user);
     } catch (authError) {
-      setError(firebaseEnabled ? firebaseErrorMessage(authError) : authError.message);
+      setError(formatAuthError(authError, apiBase));
     } finally {
       setLoading(false);
     }
@@ -221,7 +245,7 @@ function AuthScreen({ apiBase, onAuthenticated }) {
                           credentials: "include",
                           body: JSON.stringify({ id_token: idToken }),
                         });
-                        const data = await response.json();
+                        const data = await parseJsonSafe(response);
                         if (!response.ok) throw new Error(data.detail || "Could not verify Firebase Google login");
                         onAuthenticated(data.session_token, data.user);
                         trackFirebaseEvent("google_login");
@@ -229,7 +253,7 @@ function AuthScreen({ apiBase, onAuthenticated }) {
                         window.location.assign(`${apiBase}/auth/google/start`);
                       }
                     } catch (googleError) {
-                      setError(firebaseErrorMessage(googleError));
+                      setError(formatAuthError(googleError, apiBase));
                     } finally {
                       setLoading(false);
                     }

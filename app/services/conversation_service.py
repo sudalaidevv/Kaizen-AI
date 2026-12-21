@@ -7,7 +7,7 @@ from typing import Dict, List, Optional
 from uuid import uuid4
 
 from app.core.database import supabase
-from app.services.ollama_service import SERVICE_ERROR_MESSAGES, generate
+from app.services.ai_provider import SERVICE_ERROR_MESSAGES, generate
 
 
 logger = logging.getLogger("KAIZEN")
@@ -112,7 +112,7 @@ def get_conversation(conversation_id: str, owner_id: Optional[str] = None) -> Op
             )
             if res.data:
                 record = res.data[0]
-                if owner_id and record.get("owner_id") not in (None, owner_id):
+                if owner_id and record.get("owner_id") != owner_id:
                     return None
                 return record
         except Exception as error:
@@ -120,7 +120,7 @@ def get_conversation(conversation_id: str, owner_id: Optional[str] = None) -> Op
 
     with _conv_lock:
         record = _fallback_conversations.get(conversation_id)
-        if record and owner_id and record.get("owner_id") not in (None, owner_id):
+        if record and owner_id and record.get("owner_id") != owner_id:
             return None
         return record
 
@@ -180,7 +180,7 @@ def rename_conversation(conversation_id: str, title: str, owner_id: Optional[str
     with _conv_lock:
         if conversation_id in _fallback_conversations:
             existing = _fallback_conversations[conversation_id]
-            if owner_id and existing.get("owner_id") not in (None, owner_id):
+            if owner_id and existing.get("owner_id") != owner_id:
                 return None
             _fallback_conversations[conversation_id]["title"] = clean_title
             _fallback_conversations[conversation_id]["updated_at"] = _now_iso()
@@ -203,7 +203,7 @@ def delete_conversation(conversation_id: str, owner_id: Optional[str] = None) ->
     with _conv_lock:
         if conversation_id in _fallback_conversations:
             record = _fallback_conversations[conversation_id]
-            if owner_id and record.get("owner_id") not in (None, owner_id):
+            if owner_id and record.get("owner_id") != owner_id:
                 return False
             del _fallback_conversations[conversation_id]
             deleted = True

@@ -177,20 +177,23 @@ def get_or_create_google_user(profile: Dict[str, str]) -> Dict[str, str]:
     return {"id": user_id, "name": name, "email": email}
 
 
+_FIREBASE_JWKS_URL = "https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com"
+_firebase_jwks_client: Optional[jwt.PyJWKClient] = None
+
+
+def _get_firebase_jwks_client() -> jwt.PyJWKClient:
+    global _firebase_jwks_client
+    if _firebase_jwks_client is None:
+        _firebase_jwks_client = jwt.PyJWKClient(_FIREBASE_JWKS_URL, lifespan=3600, timeout=8)
+    return _firebase_jwks_client
+
+
 def verify_firebase_id_token(id_token: str) -> Dict[str, str]:
     project_id = os.getenv("FIREBASE_PROJECT_ID", "").strip()
     if not project_id or project_id.upper() == "PLACEHOLDER":
         raise HTTPException(status_code=501, detail="Firebase Authentication is not configured")
     try:
-        jwks = requests.get(
-            "https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com",
-            timeout=(3, 8),
-        )
-        jwks.raise_for_status()
-        jwks_client = jwt.PyJWKClient(
-            "https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com",
-            lifespan=3600,
-        )
+        jwks_client = _get_firebase_jwks_client()
         signing_key = jwks_client.get_signing_key_from_jwt(id_token)
         payload = jwt.decode(
             id_token,
@@ -262,11 +265,12 @@ def get_current_user(
     authorization: Optional[str] = Header(default=None),
     x_session_token: Optional[str] = Header(default=None),
 ) -> Dict[str, str]:
-    token = x_session_token or request.cookies.get("kaizen_session")
-    if not token and authorization:
+    bearer_token = None
+    if authorization:
         scheme, _, value = authorization.partition(" ")
-        if scheme.lower() == "bearer":
-            token = value.strip()
+        if scheme.lower() == "bearer" and value.strip():
+            bearer_token = value.strip()
+    token = x_session_token or bearer_token or request.cookies.get("kaizen_session")
     if not token:
         raise HTTPException(status_code=401, detail="Authentication required")
     return verify_session(token)

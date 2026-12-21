@@ -52,6 +52,12 @@ ON kaizen_memory(owner_id);
 CREATE INDEX IF NOT EXISTS idx_kaizen_memory_category
 ON kaizen_memory(category);
 
+ALTER TABLE kaizen_memory
+DROP CONSTRAINT IF EXISTS kaizen_memory_memory_key_key;
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_kaizen_memory_owner_key
+ON kaizen_memory (COALESCE(owner_id, ''), memory_key);
+
 -- 5. RAG Knowledge Base tables
 CREATE TABLE IF NOT EXISTS rag_documents (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -81,36 +87,8 @@ CREATE TABLE IF NOT EXISTS document_chunks (
 CREATE INDEX IF NOT EXISTS idx_document_chunks_doc_id
 ON document_chunks(document_id, chunk_index);
 
--- 6. Vector similarity search RPC for pgvector (nomic-embed-text = 768 dims)
-CREATE OR REPLACE FUNCTION match_document_chunks(
-    query_embedding vector(768),
-    match_count INTEGER DEFAULT 4,
-    similarity_threshold FLOAT DEFAULT 0.25
-)
-RETURNS TABLE (
-    id BIGINT,
-    document_id UUID,
-    filename TEXT,
-    chunk_index INTEGER,
-    content TEXT,
-    similarity FLOAT
-)
-LANGUAGE sql STABLE
-AS $$
-    SELECT
-        dc.id,
-        dc.document_id,
-        rd.filename,
-        dc.chunk_index,
-        dc.content,
-        1 - (dc.embedding <=> query_embedding) AS similarity
-    FROM document_chunks dc
-    JOIN rag_documents rd ON rd.id = dc.document_id
-    WHERE dc.embedding IS NOT NULL
-      AND 1 - (dc.embedding <=> query_embedding) >= similarity_threshold
-    ORDER BY dc.embedding <=> query_embedding
-    LIMIT match_count;
-$$;
+-- 6. Remove legacy unscoped RPC if present (owner-scoped RPC is created separately)
+DROP FUNCTION IF EXISTS match_document_chunks(vector(768), integer, double precision);
 
 -- 7. User Feedback & Evaluation table
 CREATE TABLE IF NOT EXISTS kaizen_feedback (

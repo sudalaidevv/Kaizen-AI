@@ -4,7 +4,7 @@ import re
 from difflib import SequenceMatcher
 from typing import Dict, List
 
-from app.services.ollama_service import SERVICE_ERROR_MESSAGES
+from app.services.ai_provider import SERVICE_ERROR_MESSAGES
 
 
 JAPANESE_CHAR_RE = re.compile(r"[\u3040-\u309F\u30A0-\u30FF]")

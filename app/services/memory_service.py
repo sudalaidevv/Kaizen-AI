@@ -10,7 +10,7 @@ from typing import Dict, List, Optional
 
 from app.core.config import MEMORY_LIMIT, MEMORY_MAX_TOKENS, SETTINGS
 from app.core.database import supabase
-from app.services.ollama_service import generate
+from app.services.ai_provider import generate
 from app.utils.language_utils import contains_memory_intent
 
 
@@ -34,8 +34,9 @@ _SENSITIVE_PATTERN = re.compile(
 
 _MEMORY_CACHE_TTL_SECONDS = 30.0
 _memory_cache_lock = threading.Lock()
-_memory_cache: Dict[str, object] = {"data": None, "expires_at": 0.0}
+_memory_cache: Dict[str, Dict[str, object]] = {}
 _category_cols_supported: Optional[bool] = None
+_owner_col_supported: Optional[bool] = None
 
 
 def _has_category_columns() -> bool:
@@ -50,10 +51,28 @@ def _has_category_columns() -> bool:
     return _category_cols_supported
 
 
-def _invalidate_memory_cache() -> None:
+def _has_owner_id_column() -> bool:
+    global _owner_col_supported
+    if _owner_col_supported is not None:
+        return _owner_col_supported
+    try:
+        supabase.table("kaizen_memory").select("owner_id").limit(1).execute()
+        _owner_col_supported = True
+    except Exception:
+        _owner_col_supported = False
+    return _owner_col_supported
+
+
+def _cache_scope(owner_id: Optional[str]) -> str:
+    return owner_id or "__global__"
+
+
+def _invalidate_memory_cache(owner_id: Optional[str] = None) -> None:
     with _memory_cache_lock:
-        _memory_cache["data"] = None
-        _memory_cache["expires_at"] = 0.0
+        if owner_id is None:
+            _memory_cache.clear()
+        else:
+            _memory_cache.pop(_cache_scope(owner_id), None)
 
 
 def _timestamp() -> str:
@@ -71,6 +90,7 @@ def save_memory(
     category: str = "general",
     importance: int = 3,
     source: str = "user",
+    owner_id: Optional[str] = None,
 ) -> bool:
     try:
         key = re.sub(r"\s+", "_", memory_key.strip().lower())
@@ -78,8 +98,15 @@ def save_memory(
         if not key or not value or _SENSITIVE_PATTERN.search(f"{key} {value}"):
             return False
 
-        # Avoid redundant writes if identical key+value is already cached.
-        existing = next((m for m in get_memories(limit=50) if m.get("memory_key") == key), None)
+        if owner_id and not _has_owner_id_column():
+            logger.warning("Cannot save scoped memory: kaizen_memory.owner_id column is missing.")
+            return False
+
+        # Avoid redundant writes if identical key+value is already cached for this owner.
+        existing = next(
+            (m for m in get_memories(limit=50, owner_id=owner_id) if m.get("memory_key") == key),
+            None,
+        )
         cat = _normalize_category(category)
         if existing and existing.get("memory_value") == value and existing.get("category", "general") == cat:
             return True
@@ -89,34 +116,60 @@ def save_memory(
             "memory_value": value,
             "updated_at": _timestamp(),
         }
+        if owner_id and _has_owner_id_column():
+            payload["owner_id"] = owner_id
         if _has_category_columns():
             payload["category"] = cat
             payload["importance"] = max(1, min(5, int(importance)))
             payload["source"] = source
 
-        supabase.table("kaizen_memory").upsert(payload, on_conflict="memory_key").execute()
-        _invalidate_memory_cache()
+        if owner_id and _has_owner_id_column():
+            if existing:
+                (
+                    supabase.table("kaizen_memory")
+                    .update(payload)
+                    .eq("memory_key", key)
+                    .eq("owner_id", owner_id)
+                    .execute()
+                )
+            else:
+                supabase.table("kaizen_memory").insert(payload).execute()
+        else:
+            supabase.table("kaizen_memory").upsert(payload, on_conflict="memory_key").execute()
+        _invalidate_memory_cache(owner_id)
         return True
     except Exception as error:
         logger.error("Memory save error: %s", error)
         return False
 
 
-def get_memories(limit: int = 50, category: Optional[str] = None) -> List[Dict[str, object]]:
+def get_memories(
+    limit: int = 50,
+    category: Optional[str] = None,
+    owner_id: Optional[str] = None,
+) -> List[Dict[str, object]]:
+    if owner_id and not _has_owner_id_column():
+        return []
+
+    scope = _cache_scope(owner_id)
     now = time.monotonic()
     with _memory_cache_lock:
-        cached = _memory_cache["data"]
+        entry = _memory_cache.get(scope)
+        cached = entry.get("data") if entry else None
         if (
             category is None
             and limit >= 50
             and cached is not None
-            and now < float(_memory_cache["expires_at"])
+            and entry is not None
+            and now < float(entry["expires_at"])
         ):
             return list(cached)  # type: ignore[arg-type]
 
     try:
         cols = "memory_key, memory_value, category, importance, source, updated_at"
         query = supabase.table("kaizen_memory").select(cols)
+        if owner_id and _has_owner_id_column():
+            query = query.eq("owner_id", owner_id)
         if category:
             query = query.eq("category", _normalize_category(category))
         try:
@@ -124,6 +177,8 @@ def get_memories(limit: int = 50, category: Optional[str] = None) -> List[Dict[s
         except Exception:
             fallback_cols = "memory_key, memory_value, updated_at"
             query = supabase.table("kaizen_memory").select(fallback_cols)
+            if owner_id and _has_owner_id_column():
+                query = query.eq("owner_id", owner_id)
             response = query.order("id", desc=True).limit(limit).execute()
         data = response.data or []
         for item in data:
@@ -132,17 +187,23 @@ def get_memories(limit: int = 50, category: Optional[str] = None) -> List[Dict[s
 
         if category is None and limit >= 50:
             with _memory_cache_lock:
-                _memory_cache["data"] = list(data)
-                _memory_cache["expires_at"] = time.monotonic() + _MEMORY_CACHE_TTL_SECONDS
+                _memory_cache[scope] = {
+                    "data": list(data),
+                    "expires_at": time.monotonic() + _MEMORY_CACHE_TTL_SECONDS,
+                }
         return data
     except Exception as error:
         logger.error("Memory retrieval error: %s", error)
         return []
 
 
-def get_relevant_memories(query: str, limit: int = MEMORY_LIMIT) -> List[Dict[str, object]]:
+def get_relevant_memories(
+    query: str,
+    limit: int = MEMORY_LIMIT,
+    owner_id: Optional[str] = None,
+) -> List[Dict[str, object]]:
     """Return core identity/instruction memories plus query-relevant long-term memories."""
-    all_memories = get_memories(limit=50)
+    all_memories = get_memories(limit=50, owner_id=owner_id)
     if not all_memories:
         return []
 
@@ -173,45 +234,54 @@ def update_memory(
     memory_key: str,
     new_value: str,
     category: Optional[str] = None,
+    owner_id: Optional[str] = None,
 ) -> bool:
     try:
+        if owner_id and not _has_owner_id_column():
+            return False
         value = new_value.strip()
         if not value or _SENSITIVE_PATTERN.search(value):
             return False
         updates: Dict[str, object] = {"memory_value": value, "updated_at": _timestamp()}
         if category and _has_category_columns():
             updates["category"] = _normalize_category(category)
-        response = (
+        query = (
             supabase.table("kaizen_memory")
             .update(updates)
             .eq("memory_key", memory_key.strip().lower())
-            .execute()
         )
+        if owner_id and _has_owner_id_column():
+            query = query.eq("owner_id", owner_id)
+        response = query.execute()
         if response.data:
-            _invalidate_memory_cache()
+            _invalidate_memory_cache(owner_id)
         return bool(response.data)
     except Exception as error:
         logger.error("Memory update error: %s", error)
         return False
 
 
-def delete_memory(memory_key: str) -> bool:
+def delete_memory(memory_key: str, owner_id: Optional[str] = None) -> bool:
     try:
-        response = (
+        if owner_id and not _has_owner_id_column():
+            return False
+        query = (
             supabase.table("kaizen_memory")
             .delete()
             .eq("memory_key", memory_key.strip().lower())
-            .execute()
         )
+        if owner_id and _has_owner_id_column():
+            query = query.eq("owner_id", owner_id)
+        response = query.execute()
         if response.data:
-            _invalidate_memory_cache()
+            _invalidate_memory_cache(owner_id)
         return bool(response.data)
     except Exception as error:
         logger.error("Memory delete error: %s", error)
         return False
 
 
-def extract_memories(user_message: str) -> None:
+def extract_memories(user_message: str, owner_id: Optional[str] = None) -> None:
     if not SETTINGS.get("memory_enabled", True):
         return
     text = (user_message or "").strip()
@@ -230,7 +300,7 @@ def extract_memories(user_message: str) -> None:
         if match:
             name = re.sub(r"[.!?,]+$", "", match.group(1)).strip()
             if name and len(name) <= 100:
-                save_memory("name", name, category="identity", importance=5, source="auto")
+                save_memory("name", name, category="identity", importance=5, source="auto", owner_id=owner_id)
             return
 
     prompt = f"""Extract ONLY lasting user facts explicitly stated below.
@@ -253,6 +323,6 @@ USER MESSAGE:
             val = item.get("memory_value")
             cat = item.get("category", "general")
             if key and val:
-                save_memory(str(key), str(val), category=str(cat), source="auto")
+                save_memory(str(key), str(val), category=str(cat), source="auto", owner_id=owner_id)
     except Exception as error:
         logger.error("Memory extraction error: %s", error)

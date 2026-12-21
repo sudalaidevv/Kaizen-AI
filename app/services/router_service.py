@@ -76,7 +76,7 @@ def detect_task(message):
     return "chat"
 
 
-def _identity_answer(question):
+def _identity_answer(question, owner_id=None):
     """Answer explicit user/assistant identity questions reliably without confusion."""
     text = question.lower().strip()
 
@@ -102,7 +102,7 @@ def _identity_answer(question):
         return None
 
     name = next(
-        (item["memory_value"] for item in get_memories() if item.get("memory_key") == "name"),
+        (item["memory_value"] for item in get_memories(owner_id=owner_id) if item.get("memory_key") == "name"),
         None,
     )
     if not name:
@@ -176,7 +176,7 @@ def _conversational_answer(question):
     return None
 
 
-def process_kaizen_message(question, history=None, deep_research=False, response_style="concise"):
+def process_kaizen_message(question, history=None, deep_research=False, response_style="concise", owner_id=None):
     start_time = time.perf_counter()
     sources = []
     pending_action = None
@@ -191,7 +191,7 @@ def process_kaizen_message(question, history=None, deep_research=False, response
             "response_time": round(time.perf_counter() - start_time, 3),
         }
 
-    identity_answer = _identity_answer(question)
+    identity_answer = _identity_answer(question, owner_id=owner_id)
     if identity_answer:
         return {
             "answer": identity_answer,
@@ -226,7 +226,7 @@ def process_kaizen_message(question, history=None, deep_research=False, response
             answer = "I couldn't calculate that expression. Please check the numbers and operators."
     elif task == "search":
         query = re.sub(
-            r"^(search web|search online|search internet|search for|find online|google this|search net|net la search|online la paaru|internet la paaru)\s*",
+            r"^(?:search web|search online|search internet|search for|find online|google this|search net|net la search|online la paaru|internet la paaru)(?:\s+for)?\s*",
             "", routed_question, flags=re.I,
         ).strip()
         if not query:
@@ -247,9 +247,10 @@ def process_kaizen_message(question, history=None, deep_research=False, response
                     result["results"],
                     history=history,
                     response_style=response_style,
+                    owner_id=owner_id,
                 )
     else:
-        plan = plan_agent_context(question)
+        plan = plan_agent_context(question, owner_id=owner_id)
         sources = plan["sources"]
         if sources:
             task = "rag"
@@ -258,6 +259,7 @@ def process_kaizen_message(question, history=None, deep_research=False, response
             history,
             extra_context=plan["extra_context"],
             response_style=response_style,
+            owner_id=owner_id,
         )
 
     return {
@@ -269,7 +271,7 @@ def process_kaizen_message(question, history=None, deep_research=False, response
     }
 
 
-def stream_kaizen_message(question, history=None, deep_research=False, response_style="concise"):
+def stream_kaizen_message(question, history=None, deep_research=False, response_style="concise", owner_id=None):
     """Yield streaming events (task, sources, pending_action, and text chunks) for low-latency UI."""
     start_time = time.perf_counter()
     conversational_answer = _conversational_answer(question)
@@ -285,7 +287,7 @@ def stream_kaizen_message(question, history=None, deep_research=False, response_
         }
         return
 
-    identity_answer = _identity_answer(question)
+    identity_answer = _identity_answer(question, owner_id=owner_id)
     if identity_answer:
         yield {"type": "token", "content": identity_answer}
         yield {
@@ -315,18 +317,19 @@ def stream_kaizen_message(question, history=None, deep_research=False, response_
     task = "search" if deep_research else detect_task(routed_question)
 
     if task != "chat":
+        if task == "search":
+            yield {
+                "type": "research",
+                "content": "Searching and checking reliable web sources...",
+                "sources": [],
+            }
         result = process_kaizen_message(
             question,
             history,
             deep_research=deep_research,
             response_style=response_style,
+            owner_id=owner_id,
         )
-        if task == "search":
-            yield {
-                "type": "research",
-                "content": "Searching and checking reliable web sources...",
-                "sources": result.get("sources", []),
-            }
         yield {"type": "token", "content": result["answer"]}
         yield {
             "type": "done",
@@ -338,7 +341,7 @@ def stream_kaizen_message(question, history=None, deep_research=False, response_
         }
         return
 
-    plan = plan_agent_context(question)
+    plan = plan_agent_context(question, owner_id=owner_id)
     sources = plan["sources"]
     final_task = "rag" if sources else "chat"
 
@@ -348,13 +351,14 @@ def stream_kaizen_message(question, history=None, deep_research=False, response_
         history,
         extra_context=plan["extra_context"],
         response_style=response_style,
+        owner_id=owner_id,
     ):
         parts.append(chunk)
         yield {"type": "token", "content": chunk}
 
     full_answer = "".join(parts).strip() or "KAIZEN received an empty response."
     if not plan["extra_context"]:
-        cache_chat_answer(question, history, response_style, full_answer)
+        cache_chat_answer(question, history, response_style, full_answer, owner_id=owner_id)
     yield {
         "type": "done",
         "task": final_task,

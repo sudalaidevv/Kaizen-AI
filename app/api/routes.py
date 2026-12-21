@@ -61,7 +61,8 @@ from app.services.memory_service import (
     save_memory,
     update_memory,
 )
-from app.services.ollama_service import get_ollama_status
+from app.services.ai_provider import get_ai_status
+from app.services.embedding_service import get_active_embedding_model
 from app.services.rag_service import (
     delete_document,
     get_rag_status,
@@ -295,7 +296,7 @@ def home_route():
 
 @router.get("/health")
 def health_route():
-    ollama = get_ollama_status()
+    ai = get_ai_status()
     rag = get_rag_status()
     database = {
         "configured": bool(SUPABASE_URL and SUPABASE_KEY),
@@ -305,9 +306,10 @@ def health_route():
         "action_logs_schema_ready": is_action_log_schema_ready(),
     }
     return {
-        "status": "healthy" if ollama["reachable"] else "degraded",
+        "status": "healthy" if ai["reachable"] else "degraded",
         "service": "KAIZEN AI",
-        "ollama": ollama,
+        "ai_provider": ai,
+        "ollama": ai,
         "rag": rag,
         "database": database,
         "conversations_schema_ready": database["conversations_schema_ready"],
@@ -316,13 +318,15 @@ def health_route():
 
 @router.get("/models")
 def models_route():
-    ollama = get_ollama_status()
+    ai = get_ai_status()
     return {
         "status": "success",
-        "active_model": ollama["active_model"],
-        "installed_models": ollama["models"],
-        "embedding_model": SETTINGS.get("embedding_model", "nomic-embed-text"),
-        "ollama_reachable": ollama["reachable"],
+        "provider": ai.get("provider", "ollama"),
+        "active_model": ai["active_model"],
+        "installed_models": ai["models"],
+        "embedding_model": get_active_embedding_model(),
+        "ollama_reachable": ai["reachable"],
+        "ai_reachable": ai["reachable"],
     }
 
 
@@ -346,13 +350,14 @@ def chat_route(request: ChatRequest, background_tasks: BackgroundTasks, current_
         history,
         deep_research=request.deep_research,
         response_style=request.response_style,
+        owner_id=current_user["id"],
     )
     if conv_id:
         background_tasks.add_task(save_chat_pair, question, result["answer"], conv_id, current_user["id"])
     else:
         background_tasks.add_task(save_chat_pair, question, result["answer"], None, current_user["id"])
     if SETTINGS["memory_enabled"] and contains_memory_intent(question):
-        background_tasks.add_task(extract_memories, question)
+        background_tasks.add_task(extract_memories, question, current_user["id"])
     return {
         "status": "success",
         "conversation_id": conv_id,
@@ -386,6 +391,7 @@ def chat_stream_route(request: ChatRequest, background_tasks: BackgroundTasks, c
             history,
             deep_research=request.deep_research,
             response_style=request.response_style,
+            owner_id=current_user["id"],
         ):
             if event["type"] == "done":
                 final_answer = event["answer"]
@@ -397,7 +403,7 @@ def chat_stream_route(request: ChatRequest, background_tasks: BackgroundTasks, c
             else:
                 background_tasks.add_task(save_chat_pair, question, final_answer, None, current_user["id"])
         if SETTINGS["memory_enabled"] and contains_memory_intent(question):
-            background_tasks.add_task(extract_memories, question)
+            background_tasks.add_task(extract_memories, question, current_user["id"])
 
     return StreamingResponse(
         event_generator(),
@@ -470,7 +476,7 @@ def memory_list_route(category: Optional[str] = None, current_user=Depends(get_c
     return {
         "status": "success",
         "categories": list(MEMORY_CATEGORIES),
-        "memories": get_memories(limit=50, category=category),
+        "memories": get_memories(limit=50, category=category, owner_id=current_user["id"]),
     }
 
 
@@ -481,6 +487,7 @@ def memory_create_route(request: MemoryCreateRequest, current_user=Depends(get_c
         request.memory_value,
         category=request.category or "general",
         importance=request.importance or 3,
+        owner_id=current_user["id"],
     ):
         raise HTTPException(status_code=400, detail="Memory could not be saved (empty or restricted content)")
     return {"status": "success", "message": "Memory saved"}
@@ -488,14 +495,19 @@ def memory_create_route(request: MemoryCreateRequest, current_user=Depends(get_c
 
 @router.put("/memory/{memory_key}")
 def memory_update_route(memory_key: str, request: MemoryUpdateRequest, current_user=Depends(get_current_user)):
-    if not update_memory(memory_key, request.memory_value, category=request.category):
+    if not update_memory(
+        memory_key,
+        request.memory_value,
+        category=request.category,
+        owner_id=current_user["id"],
+    ):
         raise HTTPException(status_code=404, detail="Memory not found")
     return {"status": "success", "message": "Memory updated"}
 
 
 @router.delete("/memory/{memory_key}")
 def memory_delete_route(memory_key: str, current_user=Depends(get_current_user)):
-    if not delete_memory(memory_key):
+    if not delete_memory(memory_key, owner_id=current_user["id"]):
         raise HTTPException(status_code=404, detail="Memory not found")
     return {"status": "success", "message": "Memory deleted"}
 
@@ -504,12 +516,12 @@ def memory_delete_route(memory_key: str, current_user=Depends(get_current_user))
 
 @router.get("/rag/status")
 def rag_status_route(current_user=Depends(get_current_user)):
-    return {"status": "success", **get_rag_status()}
+    return {"status": "success", **get_rag_status(owner_id=current_user["id"])}
 
 
 @router.get("/rag/documents")
 def rag_documents_route(current_user=Depends(get_current_user)):
-    return {"status": "success", "documents": list_documents()}
+    return {"status": "success", "documents": list_documents(owner_id=current_user["id"])}
 
 
 @router.post("/rag/upload")
@@ -518,7 +530,7 @@ async def rag_upload_route(file: UploadFile = File(...), current_user=Depends(ge
         raise HTTPException(status_code=400, detail="Filename is required")
     raw_bytes = await file.read()
     try:
-        result = ingest_document(file.filename, raw_bytes)
+        result = ingest_document(file.filename, raw_bytes, owner_id=current_user["id"])
         return result
     except ValueError as err:
         raise HTTPException(status_code=400, detail=str(err))
@@ -528,14 +540,14 @@ async def rag_upload_route(file: UploadFile = File(...), current_user=Depends(ge
 
 @router.delete("/rag/documents/{doc_id}")
 def rag_delete_route(doc_id: str, current_user=Depends(get_current_user)):
-    if not delete_document(doc_id):
+    if not delete_document(doc_id, owner_id=current_user["id"]):
         raise HTTPException(status_code=404, detail="Document not found")
     return {"status": "success", "message": "Document deleted"}
 
 
 @router.post("/rag/query")
-def rag_query_route(request: RagQueryRequest):
-    chunks = retrieve_relevant_chunks(request.query, top_k=request.top_k)
+def rag_query_route(request: RagQueryRequest, current_user=Depends(get_current_user)):
+    chunks = retrieve_relevant_chunks(request.query, top_k=request.top_k, owner_id=current_user["id"])
     return {"status": "success", "query": request.query, "chunks": chunks}
 
 
@@ -647,6 +659,7 @@ def agent_message_route(request: ChatRequest, current_user=Depends(get_current_u
         history=None,
         deep_research=request.deep_research,
         response_style=request.response_style,
+        owner_id=current_user["id"],
     )
     if result.get("task") == "error":
         raise HTTPException(status_code=503, detail=result.get("answer", "Agent error"))

@@ -1,12 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
-import { ArrowDown, Check, Copy, RotateCcw, ThumbsDown, ThumbsUp } from "lucide-react";
+import { ArrowDown } from "lucide-react";
 
 import Sidebar from "./components/Sidebar";
 import Header from "./components/Header";
 import Orb from "./components/Orb";
 import ChatInput from "./components/ChatInput";
+import ChatMessage from "./components/ChatMessage";
 import ControlPanel from "./components/ControlPanel";
 import VoiceControls from "./voice/VoiceControls";
 import AuthScreen from "./components/AuthScreen";
@@ -15,45 +14,27 @@ import { useVoiceController } from "./voice/useVoiceController";
 
 import "./App.css";
 
+const DEFAULT_PROD_API_URL = "https://kaizen-ai-mj8m.onrender.com";
+const isLocalHost =
+  typeof window !== "undefined" &&
+  (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1");
+
 const API_BASE_URL = (
-  import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8001"
+  import.meta.env.VITE_API_BASE_URL ||
+  (isLocalHost ? "http://127.0.0.1:8001" : DEFAULT_PROD_API_URL)
 ).replace(/\/+$/, "");
 
-function CodeBlock({ inline, className, children, ...props }) {
-  const [copied, setCopied] = useState(false);
-  const code = String(children).replace(/\n$/, "");
-  const language = className?.replace("language-", "") || "text";
-
-  if (inline) return <code className={className} {...props}>{children}</code>;
-
-  const copyCode = async () => {
-    try {
-      await navigator.clipboard.writeText(code);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1400);
-    } catch {
-      setCopied(false);
-    }
-  };
-
-  return (
-    <div className="code-block">
-      <div className="code-block-header">
-        <span>{language}</span>
-        <button type="button" onClick={copyCode} aria-label="Copy code">
-          {copied ? <Check size={13} /> : <Copy size={13} />}
-          {copied ? "Copied" : "Copy"}
-        </button>
-      </div>
-      <pre><code className={className} {...props}>{children}</code></pre>
-    </div>
-  );
+function resolveEffectiveTheme(themeSetting) {
+  if (themeSetting === "system" && typeof window !== "undefined" && window.matchMedia) {
+    return window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+  }
+  return themeSetting === "light" ? "light" : "dark";
 }
 
 function App() {
   const [sessionToken, setSessionToken] = useState(() => localStorage.getItem("kaizen_session_token") || "");
   const [authUser, setAuthUser] = useState(null);
-  const [authChecking, setAuthChecking] = useState(Boolean(localStorage.getItem("kaizen_session_token")));
+  const [authChecking, setAuthChecking] = useState(true);
   const [open, setOpen] = useState(false);
   const [messages, setMessages] = useState([]);
   const [loading, setLoading] = useState(false);
@@ -69,7 +50,7 @@ function App() {
   const [responseStyle, setResponseStyle] = useState(() => {
     try {
       const preferences = JSON.parse(localStorage.getItem("kaizen-ui-preferences") || "{}");
-      return preferences.responseLength?.toLowerCase() || "concise";
+      return preferences.responseLength?.toLowerCase() || preferences.response_length?.toLowerCase() || "concise";
     } catch { return "concise"; }
   });
   const [feedbackStatus, setFeedbackStatus] = useState({});
@@ -89,71 +70,176 @@ function App() {
     try { return JSON.parse(localStorage.getItem("kaizen-ui-preferences") || "{}"); }
     catch { return {}; }
   });
+  const [appSettings, setAppSettings] = useState(null);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
+    try {
+      const preferences = JSON.parse(localStorage.getItem("kaizen-ui-preferences") || "{}");
+      return (preferences.sidebarPreference || preferences.sidebar_preference) === "collapsed";
+    } catch { return false; }
+  });
   const [selectedModel, setSelectedModel] = useState(() => localStorage.getItem("kaizen-selected-model") || "");
   const [attachments, setAttachments] = useState([]);
-  const [localConversations, setLocalConversations] = useState(() => {
-    return [];
-  });
+  const [localConversations, setLocalConversations] = useState([]);
   const messagesEndRef = useRef(null);
+  const messagesContainerRef = useRef(null);
+  const isUserNearBottomRef = useRef(true);
   const abortControllerRef = useRef(null);
+  const authUserRef = useRef(null);
+  const toastTimerRef = useRef(null);
   const voice = useVoiceController({
     loading,
     onFinalTranscript: (text) => sendMessage(text),
   });
 
-  const authHeaders = useCallback((headers = {}) => ({
-    ...headers,
-    Authorization: `Bearer ${sessionToken}`,
-  }), [sessionToken]);
-
   useEffect(() => {
-    if (!firebaseEnabled || !firebaseAuth) return undefined;
-    let active = true;
-    const unsubscribe = observeFirebaseUser(async (firebaseUser) => {
-      if (!active) return;
-      if (!firebaseUser) {
-        localStorage.removeItem("kaizen_session_token");
-        setSessionToken("");
-        setAuthUser(null);
-        setAuthChecking(false);
-        return;
-      }
-      try {
-        const idToken = await firebaseUser.getIdToken(true);
-        const response = await fetch(`${API_BASE_URL}/auth/firebase/session`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          credentials: "include",
-          body: JSON.stringify({ id_token: idToken }),
-        });
-        const data = await response.json();
-        if (!response.ok) throw new Error(data.detail || "Could not restore Firebase session");
-        localStorage.setItem("kaizen_session_token", data.session_token);
-        setSessionToken(data.session_token);
-        setAuthUser(data.user);
-      } catch {
-        localStorage.removeItem("kaizen_session_token");
-        setSessionToken("");
-        setAuthUser(null);
-      } finally {
-        setAuthChecking(false);
-      }
-    });
-    return () => {
-      active = false;
-      unsubscribe();
+    authUserRef.current = authUser;
+  }, [authUser]);
+
+  const showToast = useCallback((message, duration = 2000, force = false) => {
+    if (!force && appSettings?.notifications === false) return;
+    setToast(message);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), duration);
+  }, [appSettings?.notifications]);
+
+  const authHeaders = useCallback((headers = {}) => {
+    const next = { ...headers };
+    if (sessionToken) next.Authorization = `Bearer ${sessionToken}`;
+    return next;
+  }, [sessionToken]);
+
+  const applySettings = useCallback((nextSettings) => {
+    if (!nextSettings) return;
+    setAppSettings(nextSettings);
+    const nextTheme = nextSettings.theme || "dark";
+    setTheme(nextTheme);
+    if (nextSettings.model) setSelectedModel(nextSettings.model);
+    if (nextSettings.response_length) {
+      setResponseStyle(nextSettings.response_length.toLowerCase());
+    }
+    if (nextSettings.sidebar_preference) {
+      setSidebarCollapsed(nextSettings.sidebar_preference === "collapsed");
+    }
+    const fontSize = nextSettings.font_size || "medium";
+    document.documentElement.dataset.fontSize = fontSize;
+    const prefs = {
+      theme: nextTheme,
+      fontSize,
+      font_size: fontSize,
+      language: nextSettings.language || "English",
+      assistantName: nextSettings.assistant_name || "KAIZEN",
+      assistant_name: nextSettings.assistant_name || "KAIZEN",
+      responseLength: nextSettings.response_length || "Concise",
+      response_length: nextSettings.response_length || "Concise",
+      responseAnimationSpeed: nextSettings.response_animation_speed || "fast",
+      response_animation_speed: nextSettings.response_animation_speed || "fast",
+      tone: nextSettings.tone || "Balanced",
+      customInstructions: nextSettings.custom_instructions || "",
+      sidebarPreference: nextSettings.sidebar_preference || "expanded",
+      sidebar_preference: nextSettings.sidebar_preference || "expanded",
+      enterToSend: nextSettings.enter_to_send !== false,
+      enter_to_send: nextSettings.enter_to_send !== false,
+      notifications: nextSettings.notifications !== false,
     };
+    setLocalPreferences(prefs);
+    localStorage.setItem("kaizen-ui-preferences", JSON.stringify(prefs));
   }, []);
 
   useEffect(() => {
-    if (!sessionToken) {
-      return;
-    }
     let active = true;
-    fetch(`${API_BASE_URL}/auth/me`, { headers: authHeaders(), credentials: "include" })
-      .then((response) => response.ok ? response.json() : Promise.reject())
+
+    const verifyExistingToken = async (token) => {
+      const headers = token ? { Authorization: `Bearer ${token}` } : {};
+      const res = await fetch(`${API_BASE_URL}/auth/me`, {
+        headers,
+        credentials: "include",
+      });
+      if (!res.ok) {
+        const err = new Error("Session invalid");
+        err.status = res.status;
+        throw err;
+      }
+      return res.json();
+    };
+
+    if (firebaseEnabled && firebaseAuth) {
+      const unsubscribe = observeFirebaseUser(async (firebaseUser) => {
+        if (!active) return;
+        if (!firebaseUser) {
+          localStorage.removeItem("kaizen_session_token");
+          setSessionToken("");
+          setAuthUser(null);
+          setAuthChecking(false);
+          return;
+        }
+
+        const storedToken = localStorage.getItem("kaizen_session_token") || "";
+        if (storedToken) {
+          try {
+            const meData = await verifyExistingToken(storedToken);
+            if (!active) return;
+            setSessionToken(storedToken);
+            setAuthUser(meData.user);
+            setAuthChecking(false);
+            return;
+          } catch (error) {
+            if (error.status !== 401 && authUserRef.current) {
+              if (active) setAuthChecking(false);
+              return;
+            }
+          }
+        }
+
+        try {
+          let idToken = await firebaseUser.getIdToken(false);
+          let response = await fetch(`${API_BASE_URL}/auth/firebase/session`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            credentials: "include",
+            body: JSON.stringify({ id_token: idToken }),
+          });
+          if (response.status === 401) {
+            idToken = await firebaseUser.getIdToken(true);
+            response = await fetch(`${API_BASE_URL}/auth/firebase/session`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              credentials: "include",
+              body: JSON.stringify({ id_token: idToken }),
+            });
+          }
+          const data = await response.json().catch(() => ({}));
+          if (!response.ok) {
+            const err = new Error(data.detail || "Could not restore Firebase session");
+            err.status = response.status;
+            throw err;
+          }
+          if (!active) return;
+          localStorage.setItem("kaizen_session_token", data.session_token);
+          setSessionToken(data.session_token);
+          setAuthUser(data.user);
+        } catch (error) {
+          if (!active) return;
+          if (error.status === 401 || error.status === 403 || !storedToken) {
+            localStorage.removeItem("kaizen_session_token");
+            setSessionToken("");
+            setAuthUser(null);
+          }
+        } finally {
+          if (active) setAuthChecking(false);
+        }
+      });
+
+      return () => {
+        active = false;
+        unsubscribe();
+      };
+    }
+
+    const storedToken = localStorage.getItem("kaizen_session_token") || "";
+    verifyExistingToken(storedToken)
       .then((data) => {
-        if (active) setAuthUser(data.user);
+        if (!active) return;
+        setAuthUser(data.user);
       })
       .catch(() => {
         if (!active) return;
@@ -164,49 +250,84 @@ function App() {
       .finally(() => {
         if (active) setAuthChecking(false);
       });
+
     return () => { active = false; };
-  }, [sessionToken, authHeaders]);
+  }, []);
 
   useEffect(() => {
-    if (!sessionToken) return;
-    const loadConversations = async () => {
+    if (!authUser) return;
+    let active = true;
+    const loadConversationsAndSettings = async () => {
       try {
-        const [conversationRes, healthRes] = await Promise.all([
-          fetch(`${API_BASE_URL}/conversations`, { headers: { Authorization: `Bearer ${sessionToken}` } }),
+        const [conversationRes, healthRes, settingsRes] = await Promise.all([
+          fetch(`${API_BASE_URL}/conversations`, { headers: authHeaders(), credentials: "include" }),
           fetch(`${API_BASE_URL}/health`),
+          fetch(`${API_BASE_URL}/settings`, { headers: authHeaders(), credentials: "include" }),
         ]);
+        if (!active) return;
+        if (conversationRes.status === 401) {
+          localStorage.removeItem("kaizen_session_token");
+          setSessionToken("");
+          setAuthUser(null);
+          return;
+        }
         if (conversationRes.ok) {
           const data = await conversationRes.json();
-          setConversations([...(data.conversations || []), ...localConversations]);
+          setConversations(data.conversations || []);
         }
         if (healthRes.ok) setHealth(await healthRes.json());
+        if (settingsRes.ok) {
+          const settingsData = await settingsRes.json();
+          if (settingsData.settings) applySettings(settingsData.settings);
+        }
       } catch (error) {
         console.error("KAIZEN status error:", error);
-        setHealth(null);
+        if (active) setHealth(null);
       }
     };
-    loadConversations();
+    loadConversationsAndSettings();
     const interval = window.setInterval(async () => {
       try {
         const res = await fetch(`${API_BASE_URL}/health`);
-        if (res.ok) setHealth(await res.json());
+        if (res.ok && active) setHealth(await res.json());
       } catch {
-        setHealth(null);
+        if (active) setHealth(null);
       }
     }, 30000);
     return () => {
+      active = false;
       window.clearInterval(interval);
     };
-  }, [sessionToken, localConversations, authHeaders]);
+  }, [authUser, authHeaders, applySettings]);
+
+  const scrollToBottomIfNear = useCallback(() => {
+    const container = messagesContainerRef.current;
+    if (!container || !isUserNearBottomRef.current) return;
+    container.scrollTop = container.scrollHeight;
+  }, []);
 
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, loading]);
+    if (isUserNearBottomRef.current) {
+      messagesEndRef.current?.scrollIntoView({ behavior: loading ? "auto" : "smooth" });
+    }
+  }, [messages.length, loading]);
 
   useEffect(() => {
-    document.documentElement.dataset.theme = theme;
+    const applyResolvedTheme = () => {
+      document.documentElement.dataset.theme = resolveEffectiveTheme(theme);
+    };
+    applyResolvedTheme();
     localStorage.setItem("kaizen-theme", theme);
+    if (theme !== "system" || !window.matchMedia) return undefined;
+    const mediaQuery = window.matchMedia("(prefers-color-scheme: light)");
+    mediaQuery.addEventListener("change", applyResolvedTheme);
+    return () => mediaQuery.removeEventListener("change", applyResolvedTheme);
   }, [theme]);
+
+  useEffect(() => {
+    const fontSize = localPreferences?.fontSize || localPreferences?.font_size || "medium";
+    document.documentElement.dataset.fontSize = fontSize;
+  }, [localPreferences?.fontSize, localPreferences?.font_size]);
 
   useEffect(() => {
     localStorage.setItem("kaizen-pinned-chats", JSON.stringify(pinnedConversationIds));
@@ -229,15 +350,22 @@ function App() {
     };
     window.addEventListener("storage", handleStorage);
     const handleLocalPreferences = (event) => {
-      setLocalPreferences(event.detail || {});
-      if (event.detail?.theme) setTheme(event.detail.theme);
+      const detail = event.detail || {};
+      setLocalPreferences(detail);
+      if (detail.theme) setTheme(detail.theme);
+      if (detail.responseLength || detail.response_length) {
+        setResponseStyle((detail.responseLength || detail.response_length).toLowerCase());
+      }
+      if (detail.sidebarPreference || detail.sidebar_preference) {
+        setSidebarCollapsed((detail.sidebarPreference || detail.sidebar_preference) === "collapsed");
+      }
     };
     window.addEventListener("kaizen-preferences-change", handleLocalPreferences);
     return () => {
       window.removeEventListener("storage", handleStorage);
       window.removeEventListener("kaizen-preferences-change", handleLocalPreferences);
     };
-  }, [authHeaders]);
+  }, []);
 
   useEffect(() => {
     if (!authUser?.id) return;
@@ -401,6 +529,9 @@ function App() {
     setProcessingPhase("Understanding the question");
     setIsResearching(false);
 
+    isUserNearBottomRef.current = true;
+    setShowScrollBottom(false);
+
     const userMessage = {
       role: "user",
       message: trimmed,
@@ -430,6 +561,7 @@ function App() {
         headers: authHeaders({
           "Content-Type": "application/json",
         }),
+        credentials: "include",
         body: JSON.stringify({
           message: trimmed,
           conversation_id: activeConversationId,
@@ -444,6 +576,7 @@ function App() {
         const legacyRes = await fetch(`${API_BASE_URL}/chat`, {
           method: "POST",
           headers: authHeaders({ "Content-Type": "application/json" }),
+          credentials: "include",
           body: JSON.stringify({
             message: trimmed,
             conversation_id: activeConversationId,
@@ -455,8 +588,8 @@ function App() {
         if (!legacyRes.ok) throw new Error("Backend connection failed");
         const data = await legacyRes.json();
         if (data.status !== "success") throw new Error(data.message || "KAIZEN response failed");
-        updateLastAssistant(() => ({ role: "assistant", message: data.kaizen_response }));
-        voice.speakResponse(data.kaizen_response);
+        updateLastAssistant(() => ({ role: "assistant", message: data.kaizen_response, streaming: false }));
+        if (appSettings?.voice_enabled !== false) voice.speakResponse(data.kaizen_response);
         if (data.pending_action) {
           setPendingAction(data.pending_action);
           setPanelTab("actions");
@@ -473,6 +606,50 @@ function App() {
       const decoder = new TextDecoder();
       let buffer = "";
       let streamedText = "";
+      let receivedDone = false;
+      let startedTokens = false;
+
+      const handleStreamEvent = (event) => {
+        if (event.type === "research") {
+          setIsResearching(true);
+          setProcessingPhase("Searching and checking web sources");
+          voice.setVoicePhase("Preparing response");
+        } else if (event.type === "token" && event.content) {
+          streamedText += event.content;
+          if (!startedTokens) {
+            startedTokens = true;
+            setProcessingPhase("Preparing response");
+            setIsResearching(false);
+            voice.setVoicePhase("Preparing response");
+          }
+          updateLastAssistant(() => ({
+            role: "assistant",
+            message: streamedText,
+            streaming: true,
+            sources: event.sources || [],
+          }));
+        } else if (event.type === "done") {
+          receivedDone = true;
+          updateLastAssistant(() => ({
+            role: "assistant",
+            message: event.answer || streamedText,
+            streaming: false,
+            sources: event.sources || [],
+          }));
+          setIsResearching(false);
+          setProcessingPhase("");
+          voice.setVoicePhase("Completed");
+          setLoading(false);
+          if (event.pending_action) {
+            setPendingAction(event.pending_action);
+            setPanelTab("actions");
+            setPanelOpen(true);
+          }
+          if (appSettings?.voice_enabled !== false) {
+            voice.speakResponse(event.answer || streamedText);
+          }
+        }
+      };
 
       while (true) {
         const { done, value } = await reader.read();
@@ -483,40 +660,17 @@ function App() {
 
         for (const line of lines) {
           if (!line.trim()) continue;
-          const event = JSON.parse(line);
-          if (event.type === "research") {
-            setIsResearching(true);
-            setProcessingPhase("Searching and checking web sources");
-            voice.setVoicePhase("Preparing response");
-          } else if (event.type === "token" && event.content) {
-            streamedText += event.content;
-            setProcessingPhase("Preparing response");
-            setIsResearching(false);
-            voice.setVoicePhase("Preparing response");
-            updateLastAssistant(() => ({
-              role: "assistant",
-              message: streamedText,
-              streaming: true,
-              sources: event.sources || [],
-            }));
-          } else if (event.type === "done") {
-            updateLastAssistant(() => ({
-              role: "assistant",
-              message: event.answer || streamedText,
-              sources: event.sources || [],
-            }));
-            setIsResearching(false);
-            setProcessingPhase("");
-            voice.setVoicePhase("Completed");
-            setLoading(false);
-            if (event.pending_action) {
-              setPendingAction(event.pending_action);
-              setPanelTab("actions");
-              setPanelOpen(true);
-            }
-            voice.speakResponse(event.answer || streamedText);
-          }
+          handleStreamEvent(JSON.parse(line));
         }
+      }
+      if (buffer.trim()) {
+        handleStreamEvent(JSON.parse(buffer));
+      }
+      if (!receivedDone) {
+        updateLastAssistant((item) => ({ ...item, streaming: false }));
+        setIsResearching(false);
+        setProcessingPhase("");
+        voice.setVoicePhase("Completed");
       }
     } catch (error) {
       console.error("KAIZEN Error:", error);
@@ -698,33 +852,98 @@ function App() {
 
   const handleMessagesScroll = (event) => {
     const element = event.currentTarget;
-    setShowScrollBottom(element.scrollHeight - element.scrollTop - element.clientHeight > 160);
+    const distanceFromBottom = element.scrollHeight - element.scrollTop - element.clientHeight;
+    isUserNearBottomRef.current = distanceFromBottom < 120;
+    setShowScrollBottom(distanceFromBottom > 160);
   };
 
-  const handleResponseStyleChange = (style) => {
-    setResponseStyle(style);
+  const handleThemeChange = async (nextTheme) => {
+    setTheme(nextTheme);
+    setAppSettings((current) => (current ? { ...current, theme: nextTheme } : current));
     setLocalPreferences((current) => {
-      const next = { ...current, responseLength: style[0].toUpperCase() + style.slice(1) };
+      const next = { ...current, theme: nextTheme };
       localStorage.setItem("kaizen-ui-preferences", JSON.stringify(next));
       return next;
     });
+    try {
+      await fetch(`${API_BASE_URL}/settings`, {
+        method: "PUT",
+        headers: authHeaders({ "Content-Type": "application/json" }),
+        credentials: "include",
+        body: JSON.stringify({ theme: nextTheme }),
+      });
+    } catch {
+      // Keep local theme if backend is temporarily unreachable
+    }
+  };
+
+  const handleSidebarCollapsedChange = async (collapsed) => {
+    setSidebarCollapsed(collapsed);
+    const sidebarPreference = collapsed ? "collapsed" : "expanded";
+    setAppSettings((current) => (current ? { ...current, sidebar_preference: sidebarPreference } : current));
+    setLocalPreferences((current) => {
+      const next = { ...current, sidebarPreference, sidebar_preference: sidebarPreference };
+      localStorage.setItem("kaizen-ui-preferences", JSON.stringify(next));
+      return next;
+    });
+    try {
+      await fetch(`${API_BASE_URL}/settings`, {
+        method: "PUT",
+        headers: authHeaders({ "Content-Type": "application/json" }),
+        credentials: "include",
+        body: JSON.stringify({ sidebar_preference: sidebarPreference }),
+      });
+    } catch {
+      // Ignore network error for sidebar toggle
+    }
+  };
+
+  const handleResponseStyleChange = async (style) => {
+    setResponseStyle(style);
+    const formatted = style[0].toUpperCase() + style.slice(1);
+    setAppSettings((current) => (current ? { ...current, response_length: formatted } : current));
+    setLocalPreferences((current) => {
+      const next = { ...current, responseLength: formatted, response_length: formatted };
+      localStorage.setItem("kaizen-ui-preferences", JSON.stringify(next));
+      return next;
+    });
+    try {
+      await fetch(`${API_BASE_URL}/settings`, {
+        method: "PUT",
+        headers: authHeaders({ "Content-Type": "application/json" }),
+        credentials: "include",
+        body: JSON.stringify({ response_length: formatted }),
+      });
+    } catch {
+      // Ignore network error for quick style switch
+    }
   };
 
   const handleAuthenticated = (token, user) => {
-    localStorage.setItem("kaizen_session_token", token);
-    setSessionToken(token);
+    if (token) localStorage.setItem("kaizen_session_token", token);
+    setSessionToken(token || "");
     setAuthUser(user);
+    setAuthChecking(false);
   };
 
-  const handleLogout = () => {
-    firebaseLogout().catch(() => null);
+  const handleLogout = async () => {
+    await firebaseLogout().catch(() => null);
     fetch(`${API_BASE_URL}/auth/logout`, { method: "POST", credentials: "include" }).catch(() => null);
     localStorage.removeItem("kaizen_session_token");
     setSessionToken("");
     setAuthUser(null);
+    setConversations([]);
     setMessages([]);
     setActiveConversationId(null);
+    setPanelOpen(false);
+    setAuthChecking(false);
   };
+
+  const handleCopyMessage = useCallback((text, index) => {
+    copyResponse(text);
+    setCopiedMessage(index);
+    window.setTimeout(() => setCopiedMessage(null), 1400);
+  }, []);
 
   if (authChecking) {
     return (
@@ -735,9 +954,11 @@ function App() {
     );
   }
 
-  if (!sessionToken || !authUser) {
+  if (!authUser) {
     return <AuthScreen apiBase={API_BASE_URL} onAuthenticated={handleAuthenticated} />;
   }
+
+  const assistantName = localPreferences?.assistantName || localPreferences?.assistant_name || "KAIZEN";
 
   return (
     <div className="app-container">
@@ -746,6 +967,8 @@ function App() {
       <Sidebar
         open={open}
         setOpen={setOpen}
+        collapsed={sidebarCollapsed}
+        onCollapsedChange={handleSidebarCollapsedChange}
         onNewChat={startNewConversation}
         conversations={conversations}
         activeConversationId={activeConversationId}
@@ -772,7 +995,7 @@ function App() {
           models={health?.ollama?.models}
           onModelChange={handleModelChange}
           theme={theme}
-          onThemeChange={setTheme}
+          onThemeChange={handleThemeChange}
           onShare={shareConversation}
           onExport={() => exportConversation("md")}
         />
@@ -784,7 +1007,7 @@ function App() {
 
             <div className="welcome-text">
               <h1>
-                Hello! I'm <span>KAIZEN AI</span>. How can I help you today?
+                Hello! I'm <span>{assistantName === "KAIZEN" ? "KAIZEN AI" : assistantName}</span>. How can I help you today?
               </h1>
 
               <p>
@@ -793,7 +1016,7 @@ function App() {
             </div>
           </div>
 
-          <div className="messages-container" onScroll={handleMessagesScroll}>
+          <div className="messages-container" ref={messagesContainerRef} onScroll={handleMessagesScroll}>
 
             {messages.length === 0 && (
               <div className="prompt-grid" aria-label="Example prompts">
@@ -818,79 +1041,21 @@ function App() {
             )}
 
             {messages.map((msg, index) => (
-              <div
+              <ChatMessage
                 key={index}
-                className={`message ${msg.role === "user" ? "user-message" : "kaizen-message"}`}
-              >
-                <div className="message-content">
-                  <strong>
-                    {msg.role === "user" ? "You" : "KAIZEN"}
-                  </strong>
-
-                  {msg.message ? (
-                    <div className="message-text">
-                      {msg.role === "assistant" ? (
-                        <ReactMarkdown remarkPlugins={[remarkGfm]} components={{ code: CodeBlock }}>{msg.message}</ReactMarkdown>
-                      ) : (
-                        <span className="plain-message">{msg.message}</span>
-                      )}
-                    </div>
-                  ) : (
-                    msg.streaming ? <span className="thinking-dots" aria-label={isResearching ? "Searching the web" : "Preparing response"}><i /><i /><i /></span> : ""
-                  )}
-                  {msg.role === "assistant" && msg.sources?.length > 0 && (
-                    <div className="message-sources">
-                      <strong>Sources</strong>
-                      {msg.sources.map((source, sourceIndex) => (
-                        source.type === "web" && source.detail ? (
-                          <a
-                            key={`${source.detail}-${sourceIndex}`}
-                            href={source.detail}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                          >
-                            {source.label}
-                          </a>
-                        ) : (
-                          <span key={`${source.label}-${sourceIndex}`}>{source.label}</span>
-                        )
-                      ))}
-                    </div>
-                  )}
-                  {msg.role === "assistant" && msg.message && !msg.streaming && (
-                    <div className="feedback-actions">
-                      <button
-                        onClick={() => {
-                          copyResponse(msg.message);
-                          setCopiedMessage(index);
-                          window.setTimeout(() => setCopiedMessage(null), 1400);
-                        }}
-                        aria-label="Copy response"
-                      >
-                        {copiedMessage === index ? <Check size={13} /> : <Copy size={13} />}
-                        {copiedMessage === index ? "Copied" : "Copy"}
-                      </button>
-                      <button onClick={() => regenerateResponse(index)} aria-label="Regenerate response"><RotateCcw size={13} />Regenerate</button>
-                      <button
-                        className={feedbackStatus[index] === "correct" ? "selected" : ""}
-                        onClick={() => submitFeedback(index, "correct")}
-                        aria-label="Mark response as helpful"
-                      ><ThumbsUp size={13} />Helpful</button>
-                      <button
-                        className={feedbackStatus[index] === "incorrect" ? "selected" : ""}
-                        onClick={() => submitFeedback(index, "incorrect")}
-                        aria-label="Mark response as incorrect"
-                      ><ThumbsDown size={13} />Incorrect</button>
-                      {feedbackStatus[index] && <span>Feedback saved</span>}
-                    </div>
-                  )}
-                  {msg.role === "user" && (
-                    <div className="feedback-actions">
-                      <button onClick={() => editUserMessage(index)} aria-label="Edit and resend message">Edit</button>
-                    </div>
-                  )}
-                </div>
-              </div>
+                msg={msg}
+                index={index}
+                assistantName={assistantName}
+                animationSpeed={localPreferences?.responseAnimationSpeed || localPreferences?.response_animation_speed || "fast"}
+                isResearching={isResearching}
+                feedback={feedbackStatus[index]}
+                copied={copiedMessage === index}
+                onCopy={handleCopyMessage}
+                onRegenerate={regenerateResponse}
+                onSubmitFeedback={submitFeedback}
+                onEditUserMessage={editUserMessage}
+                onRenderProgress={scrollToBottomIfNear}
+              />
             ))}
 
             <div ref={messagesEndRef} />
@@ -901,7 +1066,10 @@ function App() {
             <button
               type="button"
               className="scroll-bottom-button"
-              onClick={() => messagesEndRef.current?.scrollIntoView({ behavior: "smooth" })}
+              onClick={() => {
+                isUserNearBottomRef.current = true;
+                messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+              }}
               aria-label="Scroll to latest message"
             >
               <ArrowDown size={15} />
@@ -909,33 +1077,35 @@ function App() {
           )}
 
           <div className="chat-input-area">
-            <VoiceControls
-              micEnabled={voice.micEnabled}
-              kaizenVoiceEnabled={voice.voiceEnabled}
-              listening={voice.listening}
-              speaking={voice.speaking}
-              continuous={voice.continuousConversation}
-              micError={voice.micError}
-              voicePhase={voice.voicePhase}
-              processingPhase={processingPhase}
-              isResearching={isResearching}
-              onMicToggle={voice.toggleMic}
-              onKaizenVoiceToggle={voice.toggleKaizenVoice}
-              onContinuousToggle={voice.toggleContinuousConversation}
-              onPushToTalkStart={() => voice.startListening(true)}
-              onPushToTalkStop={() => voice.stopListening(false)}
-              onStopSpeaking={voice.stopSpeaking}
-              onEmergencyStop={() => {
-                voice.emergencyStop();
-                if (abortControllerRef.current) {
-                  abortControllerRef.current.abort();
-                  abortControllerRef.current = null;
-                }
-                setLoading(false);
-                setProcessingPhase("");
-                setIsResearching(false);
-              }}
-            />
+            {appSettings?.voice_enabled !== false && (
+              <VoiceControls
+                micEnabled={voice.micEnabled}
+                kaizenVoiceEnabled={voice.voiceEnabled}
+                listening={voice.listening}
+                speaking={voice.speaking}
+                continuous={voice.continuousConversation}
+                micError={voice.micError}
+                voicePhase={voice.voicePhase}
+                processingPhase={processingPhase}
+                isResearching={isResearching}
+                onMicToggle={voice.toggleMic}
+                onKaizenVoiceToggle={voice.toggleKaizenVoice}
+                onContinuousToggle={voice.toggleContinuousConversation}
+                onPushToTalkStart={() => voice.startListening(true)}
+                onPushToTalkStop={() => voice.stopListening(false)}
+                onStopSpeaking={voice.stopSpeaking}
+                onEmergencyStop={() => {
+                  voice.emergencyStop();
+                  if (abortControllerRef.current) {
+                    abortControllerRef.current.abort();
+                    abortControllerRef.current = null;
+                  }
+                  setLoading(false);
+                  setProcessingPhase("");
+                  setIsResearching(false);
+                }}
+              />
+            )}
             <ChatInput
               onSend={sendMessage}
               onAttachment={() => openPanel("rag")}
@@ -970,14 +1140,22 @@ function App() {
         apiBase={API_BASE_URL}
         sessionToken={sessionToken}
         userId={authUser?.id}
+        user={authUser}
+        onLogout={handleLogout}
         open={panelOpen}
         tab={panelTab}
         onClose={() => setPanelOpen(false)}
+        currentSettings={appSettings}
+        onSettingsSync={applySettings}
+        onSettingsSaved={(saved) => {
+          applySettings(saved);
+          setPanelOpen(false);
+          showToast("Settings saved.", 2000, true);
+        }}
         pendingAction={pendingAction}
         onActionResult={(result) => {
           setPendingAction(null);
-          setToast(result.message || "Action result received.");
-          window.setTimeout(() => setToast(null), 2200);
+          showToast(result.message || "Action result received.", 2200, true);
         }}
       />
 

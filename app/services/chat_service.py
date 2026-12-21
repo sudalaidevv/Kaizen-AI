@@ -7,7 +7,7 @@ from typing import Dict, Iterator, List, Optional
 
 from app.core.config import SETTINGS, SHORT_CHAT_MAX_TOKENS
 from app.services.memory_service import get_relevant_memories
-from app.services.ollama_service import SERVICE_ERROR_MESSAGES, generate_chat, stream_chat
+from app.services.ai_provider import SERVICE_ERROR_MESSAGES, generate_chat, stream_chat
 from app.services.response_validator import sanitize_response, validate_response
 from app.utils.language_utils import normalize_user_question, response_language_hint
 
@@ -26,7 +26,12 @@ _chat_answer_cache = {}
 _CHAT_ANSWER_CACHE_TTL_SECONDS = 30 * 60
 
 
-def _chat_cache_key(question: str, history: Optional[List[Dict[str, str]]], response_style: str) -> tuple:
+def _chat_cache_key(
+    question: str,
+    history: Optional[List[Dict[str, str]]],
+    response_style: str,
+    owner_id: Optional[str] = None,
+) -> tuple:
     recent_history = tuple(
         (
             str(item.get("role", "")),
@@ -35,14 +40,20 @@ def _chat_cache_key(question: str, history: Optional[List[Dict[str, str]]], resp
         for item in (history or [])[-3:]
     )
     return (
+        owner_id or "__global__",
         re.sub(r"\s+", " ", (question or "").strip().lower()),
         recent_history,
         response_style,
     )
 
 
-def _get_cached_chat_answer(question: str, history: Optional[List[Dict[str, str]]], response_style: str) -> Optional[str]:
-    cache_key = _chat_cache_key(question, history, response_style)
+def _get_cached_chat_answer(
+    question: str,
+    history: Optional[List[Dict[str, str]]],
+    response_style: str,
+    owner_id: Optional[str] = None,
+) -> Optional[str]:
+    cache_key = _chat_cache_key(question, history, response_style, owner_id=owner_id)
     now = time.monotonic()
     with _chat_answer_cache_lock:
         cached_answer = _chat_answer_cache.get(cache_key)
@@ -56,8 +67,9 @@ def _set_cached_chat_answer(
     history: Optional[List[Dict[str, str]]],
     response_style: str,
     answer: str,
+    owner_id: Optional[str] = None,
 ) -> None:
-    cache_key = _chat_cache_key(question, history, response_style)
+    cache_key = _chat_cache_key(question, history, response_style, owner_id=owner_id)
     with _chat_answer_cache_lock:
         _chat_answer_cache[cache_key] = {
             "time": time.monotonic(),
@@ -70,9 +82,10 @@ def cache_chat_answer(
     history: Optional[List[Dict[str, str]]],
     response_style: str,
     answer: str,
+    owner_id: Optional[str] = None,
 ) -> None:
     """Cache a completed streamed answer for instant future reuse."""
-    _set_cached_chat_answer(question, history, response_style, answer)
+    _set_cached_chat_answer(question, history, response_style, answer, owner_id=owner_id)
 
 
 def _select_token_budget(question: str, response_style: str = "concise") -> int:
@@ -98,14 +111,25 @@ def _build_system_prompt(
     response_style: str = "concise",
 ) -> str:
     language_hint = response_language_hint(question)
+    preferred_language = str(SETTINGS.get("language") or "English").strip()
+    if preferred_language and preferred_language != "English" and language_hint.startswith("Reply in clear, direct English"):
+        language_hint = f"Reply in clear, direct {preferred_language}. Keep technical names or code in English when needed."
+    assistant_name = str(SETTINGS.get("assistant_name") or "KAIZEN").strip() or "KAIZEN"
+    tone = str(SETTINGS.get("tone") or "Balanced").strip()
+    custom_instructions = str(SETTINGS.get("custom_instructions") or "").strip()
     memory_block = _format_memory_block(memories)
     style_instruction = {
         "concise": "Reply style: very concise. Usually 1-3 short sentences or a compact list.",
         "balanced": "Reply style: balanced. Give the direct answer with only essential context.",
         "detailed": "Reply style: detailed. Use clear structure and enough explanation for the user to understand.",
     }.get(response_style, "Reply style: concise. Usually 1-2 short sentences.")
+    tone_instruction = {
+        "Friendly": "Tone: warm, approachable, and friendly while remaining clear.",
+        "Professional": "Tone: polished, formal, and professional.",
+        "Technical": "Tone: precise, technical, and detail-oriented.",
+    }.get(tone, "Tone: balanced and helpful.")
 
-    prompt = f"""You are KAIZEN, a precise personal AI assistant. The human chatting with you is the User.
+    prompt = f"""You are {assistant_name}, a precise personal AI assistant. The human chatting with you is the User.
 
 RULES:
 - Give ONLY the exact, direct answer to the User's question. Do not ramble, add greetings, compliments, or unsolicited filler.
@@ -114,14 +138,18 @@ RULES:
 - Do not answer a personal schedule, plan, or "what should I do today" question with unrelated web search results.
 - When the User acknowledges, confirms, or says they will continue later, respond briefly and acknowledge it instead of changing topics.
 - {style_instruction}
+- {tone_instruction}
 - Keep simple factual answers to 1-2 direct sentences. Give structured steps or code only when requested.
 - If you do not know or lack facts, say "I don't know." concisely instead of guessing.
-- Never confuse KAIZEN (assistant) with the User's saved facts.
+- Never confuse {assistant_name} (assistant) with the User's saved facts.
 - Never claim actions/commands/learning you did not perform, and never repeat an earlier answer verbatim.
-- Output only the final answer with no speaker prefix ("KAIZEN:") or hidden reasoning.
+- Output only the final answer with no speaker prefix ("{assistant_name}:") or hidden reasoning.
 - {language_hint}
 
 USER MEMORIES: {memory_block}"""
+
+    if custom_instructions:
+        prompt += f"\n\nUSER CUSTOM INSTRUCTIONS:\n{custom_instructions}"
 
     if extra_context:
         prompt += f"\n\nCONTEXT:\n{extra_context}"
@@ -135,8 +163,9 @@ def _build_chat_messages(
     extra_context: Optional[str] = None,
     anti_repeat_hint: bool = False,
     response_style: str = "concise",
+    owner_id: Optional[str] = None,
 ) -> List[Dict[str, str]]:
-    memories = get_relevant_memories(question) if SETTINGS.get("memory_enabled", True) else []
+    memories = get_relevant_memories(question, owner_id=owner_id) if SETTINGS.get("memory_enabled", True) else []
     system_prompt = _build_system_prompt(
         question,
         memories,
@@ -170,10 +199,11 @@ def ask_kaizen(
     history: Optional[List[Dict[str, str]]] = None,
     extra_context: Optional[str] = None,
     response_style: str = "concise",
+    owner_id: Optional[str] = None,
 ) -> str:
     """Generate and validate a concise, fast multi-turn KAIZEN response."""
     history_list = history or []
-    cache_key = _chat_cache_key(question, history_list, response_style)
+    cache_key = _chat_cache_key(question, history_list, response_style, owner_id=owner_id)
     now = time.monotonic()
     with _chat_answer_cache_lock:
         cached_answer = _chat_answer_cache.get(cache_key)
@@ -186,6 +216,7 @@ def ask_kaizen(
         history_list,
         extra_context=extra_context,
         response_style=response_style,
+        owner_id=owner_id,
     )
     raw_answer = generate_chat(messages, max_tokens=token_budget)
 
@@ -198,6 +229,7 @@ def ask_kaizen(
             extra_context=extra_context,
             anti_repeat_hint=True,
             response_style=response_style,
+            owner_id=owner_id,
         )
         retry_raw = generate_chat(
             retry_messages,
@@ -222,6 +254,7 @@ def synthesize_search_answer(
     search_results: List[Dict[str, str]],
     history: Optional[List[Dict[str, str]]] = None,
     response_style: str = "concise",
+    owner_id: Optional[str] = None,
 ) -> str:
     """Summarize web search results into a concise, source-cited KAIZEN answer."""
     result_key = (
@@ -256,6 +289,7 @@ def synthesize_search_answer(
         history=history,
         extra_context=extra_context,
         response_style=response_style,
+        owner_id=owner_id,
     )
     if answer in SERVICE_ERROR_MESSAGES:
         fallback = "Web results:\n\n" + "\n\n".join(
@@ -275,12 +309,13 @@ def stream_kaizen(
     history: Optional[List[Dict[str, str]]] = None,
     extra_context: Optional[str] = None,
     response_style: str = "concise",
+    owner_id: Optional[str] = None,
 ) -> Iterator[str]:
     """Stream tokens for a KAIZEN chat response while filtering accidental speaker prefixes."""
     history_list = history or []
 
     if not extra_context:
-        cached_answer = _get_cached_chat_answer(question, history_list, response_style)
+        cached_answer = _get_cached_chat_answer(question, history_list, response_style, owner_id=owner_id)
         if cached_answer:
             yield cached_answer
             return
@@ -291,6 +326,7 @@ def stream_kaizen(
         history_list,
         extra_context=extra_context,
         response_style=response_style,
+        owner_id=owner_id,
     )
 
     buffer = ""

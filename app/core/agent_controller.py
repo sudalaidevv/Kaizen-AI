@@ -14,7 +14,7 @@ from typing import Any, Dict, List, Optional
 
 from app.core.config import SETTINGS
 from app.services.chat_service import ask_kaizen, stream_kaizen
-from app.services.ollama_service import check_ollama_connection, generate_chat
+from app.services.ai_provider import check_ai_connection, generate_chat
 from app.services.router_service import detect_task, process_kaizen_message
 from app.tools.action_service import (
     confirm_action,
@@ -205,6 +205,7 @@ def process_agent_message(
     deep_research: bool = False,
     response_style: str = "concise",
     auto_approve: bool = False,
+    owner_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Process a user message through the Agent Controller."""
     start_time = time.perf_counter()
@@ -214,10 +215,11 @@ def process_agent_message(
 
     history_list = history or []
 
-    ollama_status = check_ollama_connection()
-    if not ollama_status["reachable"]:
+    ai_status = check_ai_connection()
+    if not ai_status["reachable"]:
+        provider_name = ai_status.get("provider", "AI provider")
         return {
-            "answer": "KAIZEN cannot connect to Ollama. Please ensure Ollama is running.",
+            "answer": f"KAIZEN cannot connect to {provider_name}. Please check configuration.",
             "task": "error",
             "sources": [],
             "pending_action": None,
@@ -225,9 +227,9 @@ def process_agent_message(
             "ollama_connected": False,
         }
 
-    if not ollama_status.get("model_available", False):
+    if not ai_status.get("model_available", False):
         return {
-            "answer": f"Model {ollama_status['active_model']} is not installed in Ollama. Please run: ollama pull {ollama_status['active_model']}",
+            "answer": f"Model {ai_status['active_model']} is not available on {ai_status.get('provider', 'AI provider')}.",
             "task": "error",
             "sources": [],
             "pending_action": None,
@@ -241,6 +243,7 @@ def process_agent_message(
         history=history_list,
         deep_research=deep_research,
         response_style=response_style,
+        owner_id=owner_id,
     )
 
     if router_result["task"] != "chat":
@@ -302,6 +305,7 @@ def process_agent_message(
         history=history_list,
         extra_context=extra_context,
         response_style=response_style,
+        owner_id=owner_id,
     )
 
     return {
@@ -327,12 +331,13 @@ def process_agent_message_stream(
     start_time = time.perf_counter()
     history_list = history or []
 
-    ollama_status = check_ollama_connection()
-    if not ollama_status["reachable"]:
+    ai_status = check_ai_connection()
+    if not ai_status["reachable"]:
+        provider_name = ai_status.get("provider", "AI provider")
         yield {
             "type": "done",
             "task": "error",
-            "answer": "KAIZEN cannot connect to Ollama.",
+            "answer": f"KAIZEN cannot connect to {provider_name}.",
             "sources": [],
             "pending_action": None,
             "response_time": round(time.perf_counter() - start_time, 3),
@@ -344,6 +349,7 @@ def process_agent_message_stream(
         history=history_list,
         deep_research=deep_research,
         response_style=response_style,
+        owner_id=owner_id,
     )
 
     if router_result["task"] != "chat":
@@ -458,12 +464,13 @@ def get_available_tools() -> List[Dict[str, Any]]:
 
 def get_tool_status() -> Dict[str, Any]:
     """Return the status of the agent controller and tools."""
-    ollama_status = check_ollama_connection()
+    ai_status = check_ai_connection()
     return {
-        "ollama_connected": ollama_status["reachable"],
-        "model_available": ollama_status.get("model_available", False),
-        "active_model": ollama_status.get("active_model", ""),
-        "embedding_available": ollama_status.get("embedding_available", False),
+        "provider": ai_status.get("provider", "ollama"),
+        "ollama_connected": ai_status["reachable"],
+        "model_available": ai_status.get("model_available", False),
+        "active_model": ai_status.get("active_model", ""),
+        "embedding_available": ai_status.get("embedding_available", False),
         "available_tools": len(tool_registry.list_tools()),
         "permission_required_tools": list(PERMISSION_REQUIRED_TOOLS),
     }

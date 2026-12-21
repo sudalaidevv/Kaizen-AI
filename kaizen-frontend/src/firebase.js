@@ -1,11 +1,13 @@
 import { initializeApp, getApps } from "firebase/app";
 import {
+  browserLocalPersistence,
   getAuth,
   GoogleAuthProvider,
   confirmPasswordReset,
   createUserWithEmailAndPassword,
   onAuthStateChanged,
   sendPasswordResetEmail,
+  setPersistence,
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
@@ -37,6 +39,9 @@ const app = firebaseEnabled
   : null;
 
 export const firebaseAuth = app ? getAuth(app) : null;
+if (firebaseAuth) {
+  setPersistence(firebaseAuth, browserLocalPersistence).catch(() => null);
+}
 
 export const firebaseAnalytics = firebaseEnabled
   ? isSupported()

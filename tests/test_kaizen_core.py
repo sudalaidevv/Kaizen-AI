@@ -327,7 +327,7 @@ class KaizenCoreTests(unittest.TestCase):
             ddgs_mock.side_effect = RuntimeError("offline")
             first = search_service.web_search("offline test query", max_results=2)
         self.assertEqual(first["status"], "error")
-        self.assertIn("internet", first["message"].lower())
+        self.assertIn("search provider", first["message"].lower())
 
     def test_research_answer_cache_avoids_repeated_llm_call(self):
         from app.services import chat_service

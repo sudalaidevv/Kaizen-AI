@@ -57,6 +57,20 @@ def should_search_web(question: str) -> bool:
     return False
 
 
+def _normalize_result_url(raw_url: str) -> str:
+    url = (raw_url or "").strip()
+    if not url:
+        return ""
+    if url.startswith("//"):
+        return f"https:{url}"
+    if url.startswith("/go/"):
+        return f"https://search.brave.com{url}"
+    parsed = urlparse(url)
+    if parsed.scheme in ("http", "https") and parsed.netloc:
+        return url
+    return ""
+
+
 def web_search(query: str, max_results: int = 5):
     if not SETTINGS.get("web_search_enabled", True):
         return {"status": "disabled", "message": "Web search is disabled in settings."}
@@ -67,29 +81,65 @@ def web_search(query: str, max_results: int = 5):
         if cached and now - cached["time"] < _SEARCH_CACHE_TTL_SECONDS:
             return dict(cached["value"])
 
-    try:
-        with DDGS(timeout=8) as ddgs:
-            results = list(ddgs.text(query, max_results=max_results))
-        output = [
-            {
-                "title": item.get("title", ""),
-                "url": item.get("href", ""),
-                "snippet": item.get("body", ""),
+    backends = ("yahoo", "duckduckgo", "startpage", "mojeek", "brave", "auto")
+    last_error = None
+    no_results_seen = False
+
+    for backend in backends:
+        try:
+            with DDGS(timeout=10) as ddgs:
+                results = list(ddgs.text(query, max_results=max_results, backend=backend))
+            output = []
+            for item in results:
+                href = _normalize_result_url(item.get("href", ""))
+                if not href:
+                    continue
+                output.append({
+                    "title": item.get("title", "") or href,
+                    "url": href,
+                    "snippet": item.get("body", ""),
+                })
+            if not output:
+                no_results_seen = True
+                continue
+            output_result = {
+                "status": "success",
+                "query": query,
+                "total_results": len(output),
+                "results": output,
             }
-            for item in results
-        ]
-        output_result = {
+            with _search_cache_lock:
+                _search_cache[key] = {"time": now, "value": output_result}
+            return output_result
+        except Exception as error:
+            last_error = error
+            err_text = str(error).lower()
+            if "no results found" in err_text:
+                no_results_seen = True
+                logger.info("Web search backend '%s' returned no results for %r", backend, query)
+                continue
+            logger.warning("Web search backend '%s' failed: %s", backend, error)
+
+    if no_results_seen and (last_error is None or "no results found" in str(last_error).lower()):
+        return {
             "status": "success",
             "query": query,
-            "total_results": len(output),
-            "results": output,
+            "total_results": 0,
+            "results": [],
         }
-        with _search_cache_lock:
-            _search_cache[key] = {"time": now, "value": output_result}
-        return output_result
-    except Exception as error:
-        logger.error("Web search error: %s", error)
-        return {"status": "error", "message": "Web search failed. Check internet connection."}
+
+    error_detail = str(last_error) if last_error else "Unknown search error"
+    logger.error("Web search error across all backends: %s", error_detail)
+    lowered = error_detail.lower()
+    if "timeout" in lowered or "timed out" in lowered:
+        message = "Web search timed out while contacting the search provider. Please try again."
+    elif "ratelimit" in lowered or "rate limit" in lowered or "429" in lowered:
+        message = "Web search is temporarily rate-limited by the search provider. Please try again shortly."
+    elif "dns" in lowered or "connect" in lowered or "offline" in lowered:
+        message = f"Unable to reach the web search provider ({error_detail})."
+    else:
+        message = f"Web search failed: {error_detail}"
+    return {"status": "error", "message": message}
 
 
 def fetch_webpage_text(url: str, max_chars: int = 2400):

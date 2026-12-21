@@ -1955,3 +1955,182 @@ html[data-theme="light"] .header {
 html[data-theme="light"] .chat-input {
   background: #f8f9fb;
 }
+
+html[data-theme="light"] .brand-name,
+html[data-theme="light"] .header-chat-title,
+html[data-theme="light"] .welcome-text h1,
+html[data-theme="light"] .control-header h2,
+html[data-theme="light"] .about-card h3,
+html[data-theme="light"] .control-list-row strong {
+  color: #171a21;
+}
+
+html[data-theme="light"] .welcome-text h1 span {
+  color: #5b63e6;
+}
+
+html[data-theme="light"] .sidebar-item,
+html[data-theme="light"] .conversation-row,
+html[data-theme="light"] .control-form label,
+html[data-theme="light"] .message-content strong,
+html[data-theme="light"] .continuous-toggle {
+  color: #4b5563;
+}
+
+html[data-theme="light"] .sidebar-item.active {
+  background: #e5e8f4;
+  color: #171a21;
+}
+
+html[data-theme="light"] .control-tabs button.active {
+  background: #e6e9f2;
+  color: #171a21;
+  box-shadow: inset 0 0 0 1px rgba(20, 28, 40, 0.08);
+}
+
+html[data-theme="light"] .header-more-menu,
+html[data-theme="light"] .profile-menu,
+html[data-theme="light"] .control-status,
+html[data-theme="light"] .privacy-action,
+html[data-theme="light"] .toggle-row.standalone,
+html[data-theme="light"] .approval-card,
+html[data-theme="light"] .scroll-bottom-button {
+  background: #ffffff;
+  color: #20242d;
+  border-color: rgba(36, 42, 54, 0.12);
+}
+
+html[data-theme="light"] .control-status.error {
+  border-color: rgba(220, 38, 38, 0.35);
+  background: rgba(239, 68, 68, 0.1);
+  color: #b91c1c;
+}
+
+html[data-theme="light"] .control-status.success {
+  border-color: rgba(22, 163, 74, 0.35);
+  background: rgba(34, 197, 94, 0.1);
+  color: #15803d;
+}
+
+html[data-theme="light"] .secondary-button {
+  background: #ffffff;
+  color: #20242d;
+  border-color: rgba(36, 42, 54, 0.16);
+}
+
+html[data-theme="light"] .secondary-button:hover:not(:disabled) {
+  background: #eef0f4;
+}
+
+html[data-theme="light"] .voice-controls,
+html[data-theme="light"] .voice-toggle,
+html[data-theme="light"] .push-talk-button,
+html[data-theme="light"] .stop-speak-button,
+html[data-theme="light"] .reply-style-select,
+html[data-theme="light"] .tool-button,
+html[data-theme="light"] .research-toggle {
+  background: #ffffff;
+  color: #374151;
+  border-color: rgba(36, 42, 54, 0.14);
+}
+
+html[data-theme="light"] .message-text pre,
+html[data-theme="light"] .code-block {
+  background: #f1f3f7;
+  color: #1e2430;
+  border-color: rgba(36, 42, 54, 0.12);
+}
+
+html[data-theme="light"] .code-block-header {
+  background: #e6e9f0;
+  color: #4b5563;
+}
+
+html[data-font-size="small"] .message-content {
+  font-size: 12px;
+}
+
+html[data-font-size="medium"] .message-content {
+  font-size: 13.5px;
+}
+
+html[data-font-size="large"] .message-content {
+  font-size: 15px;
+}
+
+html[data-font-size="small"] .chat-input textarea {
+  font-size: 12.5px;
+}
+
+html[data-font-size="large"] .chat-input textarea {
+  font-size: 15px;
+}
+
+.control-status.error {
+  border-color: rgba(239, 68, 68, 0.45);
+  background: rgba(239, 68, 68, 0.12);
+  color: #fca5a5;
+}
+
+.control-status.success {
+  border-color: rgba(34, 197, 94, 0.45);
+  background: rgba(34, 197, 94, 0.12);
+  color: #86efac;
+}
+
+.settings-actions {
+  grid-column: 1/-1;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-top: 4px;
+}
+
+.settings-actions .primary-button {
+  grid-column: auto;
+}
+
+.secondary-button {
+  height: 38px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  font-weight: 500;
+}
+
+.secondary-button:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.secondary-button:disabled,
+.primary-button:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.streaming-markdown {
+  animation: streamFadeIn 0.16s ease-out;
+}
+
+.streaming-cursor {
+  display: inline-block;
+  width: 6px;
+  height: 14px;
+  margin-left: 3px;
+  vertical-align: text-bottom;
+  border-radius: 2px;
+  background: #9da3ff;
+  animation: cursorBlink 0.9s ease-in-out infinite;
+}
+
+@keyframes streamFadeIn {
+  from { opacity: 0.72; }
+  to { opacity: 1; }
+}
+
+@keyframes cursorBlink {
+  0%, 100% { opacity: 0.9; }
+  50% { opacity: 0.25; }
+}

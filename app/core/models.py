@@ -44,6 +44,17 @@ class SettingsUpdateRequest(BaseModel):
     rag_enabled: Optional[bool] = None
     voice_enabled: Optional[bool] = None
     keep_alive: Optional[str] = Field(default=None, min_length=1, max_length=20)
+    language: Optional[str] = Field(default=None, pattern="^(English|Tamil|Hindi)$")
+    theme: Optional[str] = Field(default=None, pattern="^(dark|light|system)$")
+    font_size: Optional[str] = Field(default=None, pattern="^(small|medium|large)$")
+    sidebar_preference: Optional[str] = Field(default=None, pattern="^(expanded|collapsed)$")
+    enter_to_send: Optional[bool] = None
+    assistant_name: Optional[str] = Field(default=None, min_length=1, max_length=40)
+    response_length: Optional[str] = Field(default=None, pattern="^(Concise|Balanced|Detailed)$")
+    response_animation_speed: Optional[str] = Field(default=None, pattern="^(fast|normal|relaxed)$")
+    tone: Optional[str] = Field(default=None, pattern="^(Balanced|Friendly|Professional|Technical)$")
+    custom_instructions: Optional[str] = Field(default=None, max_length=2000)
+    notifications: Optional[bool] = None
 
 
 class SearchRequest(BaseModel):

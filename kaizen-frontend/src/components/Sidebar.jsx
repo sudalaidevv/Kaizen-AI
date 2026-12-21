@@ -37,6 +37,8 @@ function isYesterday(value) {
 function Sidebar({
   open,
   setOpen,
+  collapsed: controlledCollapsed,
+  onCollapsedChange,
   onNewChat,
   conversations,
   activeConversationId,
@@ -53,8 +55,14 @@ function Sidebar({
   user,
 }) {
   const [conversationSearch, setConversationSearch] = useState("");
-  const [collapsed, setCollapsed] = useState(false);
+  const [internalCollapsed, setInternalCollapsed] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
+  const collapsed = typeof controlledCollapsed === "boolean" ? controlledCollapsed : internalCollapsed;
+  const toggleCollapsed = () => {
+    const next = !collapsed;
+    if (onCollapsedChange) onCollapsedChange(next);
+    else setInternalCollapsed(next);
+  };
   const filteredConversations = conversations.filter((conversation) =>
     conversation.title?.toLowerCase().includes(conversationSearch.toLowerCase().trim())
   );
@@ -66,7 +74,7 @@ function Sidebar({
           <span className="brand-mark brand-mini-mark"><span /></span>
           <span className="brand-name">KAIZEN <b>AI</b></span>
         </button>
-        <button className="collapse-sidebar desktop-only" onClick={() => setCollapsed((value) => !value)} aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}>
+        <button className="collapse-sidebar desktop-only" onClick={toggleCollapsed} aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}>
           {collapsed ? <ChevronRight size={16} /> : <ChevronLeft size={16} />}
         </button>
         <button className="close-sidebar mobile-only" onClick={() => setOpen(false)} aria-label="Close navigation"><X size={18} /></button>
@@ -153,9 +161,9 @@ function Sidebar({
         </button>
         {profileOpen && (
           <div className="profile-menu">
-            <button onClick={() => onOpenPanel("settings")}>Profile information</button>
-            <button onClick={() => onOpenPanel("settings")}>Preferences</button>
-            <button onClick={onLogout}>Log out</button>
+            <button onClick={() => { setProfileOpen(false); onOpenPanel("profile"); }}>Profile information</button>
+            <button onClick={() => { setProfileOpen(false); onOpenPanel("settings"); }}>Preferences</button>
+            <button onClick={() => { setProfileOpen(false); onLogout(); }}>Log out</button>
           </div>
         )}
       </div>

@@ -5,6 +5,7 @@ FastAPI application and starts the optional terminal interface.
 """
 
 import logging
+import os
 import threading
 from contextlib import asynccontextmanager
 
@@ -14,9 +15,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api.routes import router
 from app.cli.terminal_mode import run as run_terminal
 from app.core.agent_controller import get_tool_status
+from app.services.ai_provider import warmup_model
 from app.services.history_service import get_chat_history
 from app.services.memory_service import get_memories
-from app.services.ollama_service import warmup_model
 from app.tools.registry import register_default_tools
 
 
@@ -50,12 +51,21 @@ app = FastAPI(
 )
 
 
+_extra_origins = [
+    origin.strip().rstrip("/")
+    for origin in os.getenv("KAIZEN_ALLOWED_ORIGINS", "").split(",")
+    if origin.strip()
+]
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
         "http://localhost:5173",
         "http://127.0.0.1:5173",
+        "http://localhost:5174",
+        "http://127.0.0.1:5174",
         "https://sudalaidevv.github.io",
+        *_extra_origins,
     ],
     allow_credentials=True,
     allow_private_network=True,

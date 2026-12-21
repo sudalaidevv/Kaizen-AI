@@ -26,8 +26,17 @@ OLLAMA_BASE_URL = os.getenv(
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen3.5:4b")
 OLLAMA_EMBED_MODEL = os.getenv("OLLAMA_EMBED_MODEL", "nomic-embed-text")
 
-AI_MODEL = os.getenv("AI_MODEL", OLLAMA_MODEL)
-EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", OLLAMA_EMBED_MODEL)
+AI_PROVIDER = os.getenv("AI_PROVIDER", "auto").strip().lower()
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash").strip()
+GEMINI_EMBED_MODEL = os.getenv("GEMINI_EMBED_MODEL", "gemini-embedding-001").strip()
+EMBEDDING_DIMENSIONS = int(os.getenv("EMBEDDING_DIMENSIONS", "768"))
+
+AI_MODEL = os.getenv("AI_MODEL", GEMINI_MODEL if AI_PROVIDER == "gemini" else OLLAMA_MODEL)
+EMBEDDING_MODEL = os.getenv(
+    "EMBEDDING_MODEL",
+    GEMINI_EMBED_MODEL if AI_PROVIDER == "gemini" else OLLAMA_EMBED_MODEL,
+)
 MODEL_KEEP_ALIVE = os.getenv("MODEL_KEEP_ALIVE", "-1")
 KAIZEN_API_KEY = os.getenv("KAIZEN_API_KEY", "").strip()
 
@@ -59,6 +68,17 @@ DEFAULT_SETTINGS = {
     "rag_enabled": True,
     "voice_enabled": True,
     "keep_alive": MODEL_KEEP_ALIVE,
+    "language": "English",
+    "theme": "dark",
+    "font_size": "medium",
+    "sidebar_preference": "expanded",
+    "enter_to_send": True,
+    "assistant_name": "KAIZEN",
+    "response_length": "Concise",
+    "response_animation_speed": "fast",
+    "tone": "Balanced",
+    "custom_instructions": "",
+    "notifications": True,
 }
 
 settings_lock = threading.Lock()

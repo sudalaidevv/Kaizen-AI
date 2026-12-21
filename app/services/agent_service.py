@@ -21,13 +21,13 @@ DOC_QUERY_HINT_RE = re.compile(
 )
 
 
-def plan_agent_context(question: str) -> Dict[str, object]:
+def plan_agent_context(question: str, owner_id: Optional[str] = None) -> Dict[str, object]:
     """Gather relevant RAG document chunks and past correction hints without unnecessary overhead."""
     sources: List[Dict[str, str]] = []
     context_sections: List[str] = []
 
     if SETTINGS.get("rag_enabled", True):
-        chunks = retrieve_relevant_chunks(question, top_k=4, similarity_threshold=0.28)
+        chunks = retrieve_relevant_chunks(question, top_k=4, similarity_threshold=0.28, owner_id=owner_id)
         if chunks:
             doc_lines = []
             seen_files = set()

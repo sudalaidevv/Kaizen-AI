@@ -4,5 +4,12 @@
     "name": "Zhadow ...",
     "email": "sudalai0026@gmail.com",
     "password": "67dc2e53ee22e946af58f0686cbc0ed7$8OAUuYl7tdpbZl1Xyesm1zPRzbQtMcd7GKxXU5ROimc="
+  },
+  "firebase:Ut5RKLRTBrT72KPZv4866CkFUdG3": {
+    "id": "firebase:Ut5RKLRTBrT72KPZv4866CkFUdG3",
+    "name": "Sudalai Mani",
+    "email": "sudalai0026@gmail.com",
+    "password": "",
+    "provider": "firebase"
   }
 }
