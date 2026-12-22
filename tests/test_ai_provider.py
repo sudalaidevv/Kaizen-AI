@@ -141,6 +141,60 @@ class AiProviderTests(unittest.TestCase):
             self.assertEqual(status["environment"], "cloud")
             self.assertTrue(status["local_only_unreachable"])
 
+    def test_remote_ollama_sends_bearer_auth_and_embeddings(self):
+        from app.services import embedding_service
+
+        tags_resp = MagicMock()
+        tags_resp.json.return_value = {"models": [{"name": "qwen3.5:4b"}, {"name": "nomic-embed-text"}]}
+        ps_resp = MagicMock()
+        ps_resp.ok = True
+        ps_resp.json.return_value = {"models": [{"name": "qwen3.5:4b"}]}
+        chat_resp = MagicMock()
+        chat_resp.json.return_value = {"message": {"content": "Hello from remote Qwen"}}
+        embed_resp = MagicMock()
+        embed_resp.status_code = 200
+        embed_resp.json.return_value = {"embeddings": [[0.1] * 768]}
+
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "AI_PROVIDER": "ollama",
+                    "EMBEDDING_PROVIDER": "ollama",
+                    "RENDER": "true",
+                    "OLLAMA_BASE_URL": "https://ollama.example.com",
+                    "OLLAMA_API_KEY": "secret-ollama-token",
+                },
+            ),
+            patch.object(ollama_service._session, "get", side_effect=[tags_resp, ps_resp]) as mock_get,
+            patch.object(ollama_service._session, "post", return_value=chat_resp) as mock_post,
+            patch.object(embedding_service._session, "post", return_value=embed_resp) as mock_embed_post,
+        ):
+            status = ai_provider.check_ai_connection(force_refresh=True, model="qwen3.5:4b")
+            self.assertTrue(status["reachable"])
+            self.assertFalse(status["is_local_url"])
+            self.assertFalse(status["local_only_unreachable"])
+            self.assertEqual(mock_get.call_args_list[0].kwargs["headers"], {"Authorization": "Bearer secret-ollama-token"})
+
+            answer = ollama_service.generate_chat([{"role": "user", "content": "Hi"}])
+            self.assertEqual(answer, "Hello from remote Qwen")
+            self.assertEqual(mock_post.call_args.kwargs["headers"], {"Authorization": "Bearer secret-ollama-token"})
+
+            vectors = embedding_service.generate_embeddings(["test chunk"])
+            self.assertEqual(len(vectors), 1)
+            self.assertEqual(len(vectors[0]), 768)
+            self.assertEqual(mock_embed_post.call_args.kwargs["headers"], {"Authorization": "Bearer secret-ollama-token"})
+
+    def test_warmup_model_runs_only_once(self):
+        ollama_service._warmed_up = False
+        with (
+            patch.dict(os.environ, {"OLLAMA_BASE_URL": "https://ollama.example.com", "RENDER": "true"}),
+            patch.object(ollama_service._session, "post") as mock_post,
+        ):
+            ollama_service.warmup_model()
+            ollama_service.warmup_model()
+            self.assertEqual(mock_post.call_count, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

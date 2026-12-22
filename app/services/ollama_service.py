@@ -2,20 +2,25 @@
 
 import json
 import logging
+import os
 import re
 import threading
 import time
 from typing import Dict, Iterator, List, Optional
 
 import requests
+from requests.adapters import HTTPAdapter
 
 from app.core.config import (
     AI_MODEL,
+    OLLAMA_API_KEY,
     OLLAMA_BASE_URL,
+    OLLAMA_CONNECT_TIMEOUT,
     OLLAMA_EMBED_MODEL,
     OLLAMA_MODEL,
-    REQUEST_TIMEOUT,
+    OLLAMA_READ_TIMEOUT,
     SETTINGS,
+    is_deployed_server,
 )
 
 
@@ -23,10 +28,27 @@ logger = logging.getLogger("KAIZEN")
 
 
 _session = requests.Session()
+_adapter = HTTPAdapter(pool_connections=16, pool_maxsize=32)
+_session.mount("http://", _adapter)
+_session.mount("https://", _adapter)
+
 _status_lock = threading.Lock()
 _last_status_check = 0.0
 _cached_tags_and_ps: Optional[Dict[str, object]] = None
 _STATUS_CACHE_TTL = 10.0
+_warmup_lock = threading.Lock()
+_warmed_up = False
+
+
+def _get_ollama_base_url() -> str:
+    return os.getenv("OLLAMA_BASE_URL", OLLAMA_BASE_URL).strip().rstrip("/")
+
+
+def _ollama_headers() -> Dict[str, str]:
+    api_key = os.getenv("OLLAMA_API_KEY", OLLAMA_API_KEY).strip()
+    if api_key:
+        return {"Authorization": f"Bearer {api_key}"}
+    return {}
 
 
 BANNED_PHRASES = (
@@ -101,14 +123,16 @@ def check_ollama_connection(
                 cached_snapshot = dict(_cached_tags_and_ps)
 
     if cached_snapshot is None:
+        base_url = _get_ollama_base_url()
+        headers = _ollama_headers()
         try:
-            resp = _session.get(f"{OLLAMA_BASE_URL}/api/tags", timeout=3)
+            resp = _session.get(f"{base_url}/api/tags", headers=headers, timeout=5)
             resp.raise_for_status()
             models = [m.get("name") for m in resp.json().get("models", []) if m.get("name")]
 
             running_models: List[str] = []
             try:
-                ps_resp = _session.get(f"{OLLAMA_BASE_URL}/api/ps", timeout=2)
+                ps_resp = _session.get(f"{base_url}/api/ps", headers=headers, timeout=3)
                 if ps_resp.ok:
                     running_models = [
                         m.get("name") for m in ps_resp.json().get("models", []) if m.get("name")
@@ -134,12 +158,13 @@ def check_ollama_connection(
                 "model_available": False,
                 "model_loaded": False,
                 "embedding_available": False,
-                "is_local_url": _is_local_ollama_url(OLLAMA_BASE_URL),
+                "is_local_url": _is_local_ollama_url(base_url),
                 "error": str(error),
             }
 
     models = list(cached_snapshot.get("models", []))
     running_models = list(cached_snapshot.get("running_models", []))
+    base_url = _get_ollama_base_url()
     return {
         "reachable": True,
         "models": models,
@@ -149,7 +174,7 @@ def check_ollama_connection(
         "model_available": _is_model_in_list(active_model, models),
         "model_loaded": _is_model_in_list(active_model, running_models),
         "embedding_available": _is_model_in_list(embed_model, models),
-        "is_local_url": _is_local_ollama_url(OLLAMA_BASE_URL),
+        "is_local_url": _is_local_ollama_url(base_url),
     }
 
 
@@ -212,9 +237,10 @@ def generate_chat(
 
     try:
         response = _session.post(
-            f"{OLLAMA_BASE_URL}/api/chat",
+            f"{_get_ollama_base_url()}/api/chat",
+            headers=_ollama_headers(),
             json=payload,
-            timeout=(2, 90),
+            timeout=(OLLAMA_CONNECT_TIMEOUT, OLLAMA_READ_TIMEOUT),
         )
         response.raise_for_status()
         data = response.json()
@@ -275,8 +301,7 @@ def stream_chat(
 
     active_model = _get_active_model()
     num_predict = min(int(max_tokens or SETTINGS.get("max_tokens", 256)), 256)
-    num_ctx = SETTINGS.get("context_size", 1024)
-    num_ctx = min(int(num_ctx), 512 if num_predict <= 110 else 768)
+    num_ctx = min(int(SETTINGS.get("context_size", 2048)), 2048)
 
     payload = {
         "model": active_model,
@@ -285,7 +310,7 @@ def stream_chat(
         "think": False,
         "keep_alive": keep_alive,
         "options": {
-            "num_ctx": min(num_ctx, 512),
+            "num_ctx": num_ctx,
             "num_predict": num_predict,
             "num_batch": 256,
             "temperature": SETTINGS.get("temperature", 0.25) if temperature is None else temperature,
@@ -298,10 +323,11 @@ def stream_chat(
 
     try:
         with _session.post(
-            f"{OLLAMA_BASE_URL}/api/chat",
+            f"{_get_ollama_base_url()}/api/chat",
+            headers=_ollama_headers(),
             json=payload,
             stream=True,
-            timeout=(2, 90),
+            timeout=(OLLAMA_CONNECT_TIMEOUT, OLLAMA_READ_TIMEOUT),
         ) as response:
             response.raise_for_status()
             for raw_line in response.iter_lines(decode_unicode=True):
@@ -329,12 +355,21 @@ def stream_chat(
 
 def warmup_model() -> None:
     """Keep the configured Ollama model loaded in memory at server startup."""
+    global _warmed_up
+    base_url = _get_ollama_base_url()
+    if is_deployed_server() and _is_local_ollama_url(base_url):
+        return
+    with _warmup_lock:
+        if _warmed_up:
+            return
+        _warmed_up = True
     try:
         active_model = _get_active_model()
         _session.post(
-            f"{OLLAMA_BASE_URL}/api/generate",
+            f"{base_url}/api/generate",
+            headers=_ollama_headers(),
             json={"model": active_model, "prompt": "", "keep_alive": SETTINGS.get("keep_alive", "-1")},
-            timeout=(3, 30),
+            timeout=(OLLAMA_CONNECT_TIMEOUT, 30),
         )
     except Exception as error:
         logger.warning("Ollama warmup skipped: %s", error)

@@ -5,13 +5,16 @@ import os
 from typing import List, Optional
 
 import requests
+from requests.adapters import HTTPAdapter
 
 from app.core.config import (
     EMBEDDING_DIMENSIONS,
     EMBEDDING_MODEL,
     GEMINI_API_KEY,
     GEMINI_EMBED_MODEL,
+    OLLAMA_API_KEY,
     OLLAMA_BASE_URL,
+    OLLAMA_CONNECT_TIMEOUT,
     OLLAMA_EMBED_MODEL,
     SETTINGS,
 )
@@ -21,6 +24,20 @@ from app.services.ai_provider import get_active_provider
 
 logger = logging.getLogger("KAIZEN")
 _session = requests.Session()
+_adapter = HTTPAdapter(pool_connections=16, pool_maxsize=32)
+_session.mount("http://", _adapter)
+_session.mount("https://", _adapter)
+
+
+def _get_ollama_base_url() -> str:
+    return os.getenv("OLLAMA_BASE_URL", OLLAMA_BASE_URL).strip().rstrip("/")
+
+
+def _ollama_headers() -> dict:
+    api_key = os.getenv("OLLAMA_API_KEY", OLLAMA_API_KEY).strip()
+    if api_key:
+        return {"Authorization": f"Bearer {api_key}"}
+    return {}
 
 
 def _use_gemini_embeddings() -> bool:
@@ -48,7 +65,7 @@ def is_embedding_model_available() -> bool:
         return bool(os.getenv("GEMINI_API_KEY", GEMINI_API_KEY).strip())
     target = get_active_embedding_model().split(":")[0]
     try:
-        resp = _session.get(f"{OLLAMA_BASE_URL}/api/tags", timeout=3)
+        resp = _session.get(f"{_get_ollama_base_url()}/api/tags", headers=_ollama_headers(), timeout=5)
         resp.raise_for_status()
         installed = [m.get("name", "") for m in resp.json().get("models", [])]
         return any(name == get_active_embedding_model() or name.split(":")[0] == target for name in installed)
@@ -67,20 +84,24 @@ def generate_embeddings(texts: List[str]) -> Optional[List[List[float]]]:
         )
 
     model = get_active_embedding_model()
+    base_url = _get_ollama_base_url()
+    headers = _ollama_headers()
     try:
         resp = _session.post(
-            f"{OLLAMA_BASE_URL}/api/embed",
+            f"{base_url}/api/embed",
+            headers=headers,
             json={"model": model, "input": texts},
-            timeout=(5, 60),
+            timeout=(OLLAMA_CONNECT_TIMEOUT, 60),
         )
         if resp.status_code == 404:
             # Fallback for older Ollama versions using /api/embeddings per item.
             vectors: List[List[float]] = []
             for item in texts:
                 single = _session.post(
-                    f"{OLLAMA_BASE_URL}/api/embeddings",
+                    f"{base_url}/api/embeddings",
+                    headers=headers,
                     json={"model": model, "prompt": item},
-                    timeout=(5, 30),
+                    timeout=(OLLAMA_CONNECT_TIMEOUT, 30),
                 )
                 single.raise_for_status()
                 vec = single.json().get("embedding")

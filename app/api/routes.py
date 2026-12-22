@@ -328,6 +328,15 @@ def health_route(model: Optional[str] = None, refresh: bool = False):
         "feedback_schema_ready": is_feedback_schema_ready(),
         "action_logs_schema_ready": is_action_log_schema_ready(),
     }
+    system_metrics = {}
+    try:
+        import psutil
+        system_metrics = {
+            "memory_percent": psutil.virtual_memory().percent,
+            "cpu_percent": psutil.cpu_percent(interval=None),
+        }
+    except Exception:
+        pass
     is_healthy = bool(ai.get("reachable") and ai.get("model_available", True))
     return {
         "status": "healthy" if is_healthy else "degraded",
@@ -336,6 +345,7 @@ def health_route(model: Optional[str] = None, refresh: bool = False):
         "ollama": ai,
         "rag": rag,
         "database": database,
+        "system": system_metrics,
         "conversations_schema_ready": database["conversations_schema_ready"],
     }
 
