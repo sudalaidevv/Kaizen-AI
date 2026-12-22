@@ -4,7 +4,7 @@ import os
 import unittest
 from unittest.mock import MagicMock, patch
 
-from app.services import ai_provider, embedding_service, gemini_service
+from app.services import ai_provider, embedding_service, gemini_service, ollama_service
 
 
 class AiProviderTests(unittest.TestCase):
@@ -101,6 +101,45 @@ class AiProviderTests(unittest.TestCase):
             self.assertEqual(len(vectors[0]), 768)
             sent_payload = mock_post.call_args[1]["json"]
             self.assertEqual(sent_payload["requests"][0]["outputDimensionality"], 768)
+
+    def test_ollama_tags_and_ps_distinguish_idle_loaded_and_missing_models(self):
+        tags_resp = MagicMock()
+        tags_resp.raise_for_status.return_value = None
+        tags_resp.json.return_value = {
+            "models": [{"name": "qwen3.5:4b"}, {"name": "nomic-embed-text:latest"}]
+        }
+        ps_idle_resp = MagicMock()
+        ps_idle_resp.ok = True
+        ps_idle_resp.json.return_value = {"models": []}
+
+        with patch.object(ollama_service._session, "get", side_effect=[tags_resp, ps_idle_resp]):
+            idle_status = ollama_service.check_ollama_connection(force_refresh=True, model="qwen3.5:4b")
+            self.assertTrue(idle_status["reachable"])
+            self.assertTrue(idle_status["model_available"])
+            self.assertFalse(idle_status["model_loaded"])
+
+            missing_status = ollama_service.check_ollama_connection(force_refresh=False, model="qwen3.5:14b")
+            self.assertTrue(missing_status["reachable"])
+            self.assertFalse(missing_status["model_available"])
+
+        ps_loaded_resp = MagicMock()
+        ps_loaded_resp.ok = True
+        ps_loaded_resp.json.return_value = {"models": [{"name": "qwen3.5:4b"}]}
+        with patch.object(ollama_service._session, "get", side_effect=[tags_resp, ps_loaded_resp]):
+            loaded_status = ollama_service.check_ollama_connection(force_refresh=True, model="qwen3.5:4b")
+            self.assertTrue(loaded_status["reachable"])
+            self.assertTrue(loaded_status["model_available"])
+            self.assertTrue(loaded_status["model_loaded"])
+
+    def test_ollama_unreachable_in_cloud_flags_local_only(self):
+        with (
+            patch.dict(os.environ, {"AI_PROVIDER": "ollama", "RENDER": "true"}),
+            patch.object(ollama_service._session, "get", side_effect=ConnectionError("refused")),
+        ):
+            status = ai_provider.check_ai_connection(force_refresh=True, model="qwen3.5:4b")
+            self.assertFalse(status["reachable"])
+            self.assertEqual(status["environment"], "cloud")
+            self.assertTrue(status["local_only_unreachable"])
 
 
 if __name__ == "__main__":

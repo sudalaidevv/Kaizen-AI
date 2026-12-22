@@ -40,8 +40,38 @@ class KaizenCoreTests(unittest.TestCase):
     def test_config_paths_and_speed_defaults(self):
         self.assertEqual(config.BASE_DIR, PROJECT_ROOT)
         self.assertEqual(config.SETTINGS_FILE, PROJECT_ROOT / "kaizen_settings.json")
-        self.assertEqual(config.SETTINGS["temperature"], 0.25)
-        self.assertEqual(config.SETTINGS["context_size"], 1024)
+        self.assertEqual(config.DEFAULT_SETTINGS["temperature"], 0.25)
+        self.assertEqual(config.DEFAULT_SETTINGS["context_size"], 1024)
+
+    def test_missing_local_secret_and_config_files_are_created(self):
+        import tempfile
+        from app.services import auth_service
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            secret_path = tmp / ".kaizen_session_secret"
+            users_path = tmp / "kaizen_users.json"
+            settings_path = tmp / "kaizen_settings.json"
+
+            with (
+                patch.object(auth_service, "SECRET_FILE", secret_path),
+                patch.object(auth_service, "USERS_FILE", users_path),
+                patch.object(config, "SETTINGS_FILE", settings_path),
+                patch.dict("os.environ", {}, clear=False),
+            ):
+                if "KAIZEN_SESSION_SECRET" in __import__("os").environ:
+                    del __import__("os").environ["KAIZEN_SESSION_SECRET"]
+                secret_val = auth_service._secret()
+                self.assertTrue(secret_path.exists())
+                self.assertGreater(len(secret_val), 0)
+
+                users_val = auth_service._load_users()
+                self.assertTrue(users_path.exists())
+                self.assertEqual(users_val, {})
+
+                settings_val = config.load_settings()
+                self.assertTrue(settings_path.exists())
+                self.assertEqual(settings_val["temperature"], config.DEFAULT_SETTINGS["temperature"])
 
     def test_token_budget_adapts_by_question_complexity(self):
         self.assertEqual(chat_service._select_token_budget("What is the capital of France?"), 70)

@@ -27,6 +27,7 @@ VALID_FAILURE_CATEGORIES = {
 _feedback_lock = threading.Lock()
 _fallback_feedback: List[Dict[str, object]] = []
 _feedback_schema_supported: Optional[bool] = None
+_feedback_owner_col_supported: Optional[bool] = None
 
 
 def is_feedback_schema_ready() -> bool:
@@ -48,8 +49,10 @@ def submit_feedback(
     correction: Optional[str] = None,
     failure_category: Optional[str] = None,
     conversation_id: Optional[str] = None,
+    owner_id: Optional[str] = None,
 ) -> Dict[str, object]:
     """Store user evaluation of a KAIZEN answer (does NOT claim model retraining)."""
+    global _feedback_owner_col_supported
     clean_rating = rating.strip().lower()
     if clean_rating not in VALID_RATINGS:
         raise ValueError("Rating must be 'correct' or 'incorrect'.")
@@ -65,18 +68,36 @@ def submit_feedback(
         "correction": (correction or "").strip() or None,
         "failure_category": cat,
         "conversation_id": conversation_id,
+        "owner_id": owner_id,
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
 
     storage = "local_fallback"
     if is_feedback_schema_ready():
         try:
-            res = supabase.table("kaizen_feedback").insert(record).execute()
+            payload = dict(record)
+            if _feedback_owner_col_supported is False or owner_id is None:
+                payload.pop("owner_id", None)
+            res = supabase.table("kaizen_feedback").insert(payload).execute()
+            if "owner_id" in payload:
+                _feedback_owner_col_supported = True
             if res.data:
                 record = res.data[0]
             storage = "supabase"
         except Exception as error:
-            logger.warning("Feedback DB save failed, storing locally: %s", error)
+            if owner_id is not None and _feedback_owner_col_supported is not False:
+                _feedback_owner_col_supported = False
+                try:
+                    payload = dict(record)
+                    payload.pop("owner_id", None)
+                    res = supabase.table("kaizen_feedback").insert(payload).execute()
+                    if res.data:
+                        record = res.data[0]
+                    storage = "supabase"
+                except Exception as inner_error:
+                    logger.warning("Feedback DB save failed, storing locally: %s", inner_error)
+            else:
+                logger.warning("Feedback DB save failed, storing locally: %s", error)
 
     if storage == "local_fallback":
         with _feedback_lock:
@@ -87,22 +108,21 @@ def submit_feedback(
     return {"status": "success", "feedback": record, "storage": storage}
 
 
-def get_feedback_list(limit: int = 50) -> List[Dict[str, object]]:
+def get_feedback_list(limit: int = 50, owner_id: Optional[str] = None) -> List[Dict[str, object]]:
     if is_feedback_schema_ready():
         try:
-            res = (
-                supabase.table("kaizen_feedback")
-                .select("*")
-                .order("id", desc=True)
-                .limit(limit)
-                .execute()
-            )
+            query = supabase.table("kaizen_feedback").select("*")
+            if owner_id is not None and _feedback_owner_col_supported is not False:
+                query = query.eq("owner_id", owner_id)
+            res = query.order("id", desc=True).limit(limit).execute()
             return res.data or []
         except Exception as error:
             logger.warning("Feedback DB list failed: %s", error)
 
     with _feedback_lock:
-        return list(_fallback_feedback[:limit])
+        if owner_id is None:
+            return list(_fallback_feedback[:limit])
+        return [item for item in _fallback_feedback if item.get("owner_id") == owner_id][:limit]
 
 
 def get_relevant_feedback(query: str, limit: int = 2) -> List[Dict[str, object]]:
@@ -136,9 +156,9 @@ def get_relevant_feedback(query: str, limit: int = 2) -> List[Dict[str, object]]
     return [pair[1] for pair in matches[:limit]]
 
 
-def get_evaluation_summary() -> Dict[str, object]:
+def get_evaluation_summary(owner_id: Optional[str] = None) -> Dict[str, object]:
     """Compute live quality metrics and failure category breakdown."""
-    items = get_feedback_list(limit=200)
+    items = get_feedback_list(limit=200, owner_id=owner_id)
     total = len(items)
     correct = sum(1 for item in items if item.get("rating") == "correct")
     incorrect = sum(1 for item in items if item.get("rating") == "incorrect")

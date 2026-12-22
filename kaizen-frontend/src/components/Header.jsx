@@ -1,12 +1,32 @@
 import { useState } from "react";
 import { Download, Menu, Moon, MoreVertical, Share2, Sun } from "lucide-react";
+import { getModelStatusInfo } from "../modelStatus";
 
-function Header({ setOpen, health, chatTitle, selectedModel, models, onModelChange, theme, onThemeChange, onShare, onExport }) {
+function Header({
+  setOpen,
+  health,
+  healthStatus = "unknown",
+  isModelLoading = false,
+  onRetryHealth,
+  chatTitle,
+  selectedModel,
+  models,
+  onModelChange,
+  theme,
+  onThemeChange,
+  onShare,
+  onExport,
+}) {
   const [moreOpen, setMoreOpen] = useState(false);
-  const isHealthy = Boolean(health?.ollama?.reachable);
-  const modelNames = (models?.length ? models : [selectedModel || health?.ollama?.active_model || "Default model"])
-    .map((model) => typeof model === "string" ? model : model.name)
-    .filter(Boolean);
+  const statusInfo = getModelStatusInfo({ health, healthStatus, selectedModel, isModelLoading });
+  const baseModels = models?.length ? models : [selectedModel || health?.ollama?.active_model || "Default model"];
+  const modelNames = Array.from(
+    new Set(
+      [...baseModels, selectedModel]
+        .map((model) => typeof model === "string" ? model : model?.name)
+        .filter(Boolean)
+    )
+  );
 
   return (
     <header className="header">
@@ -16,7 +36,15 @@ function Header({ setOpen, health, chatTitle, selectedModel, models, onModelChan
         <select className="model-selector" value={selectedModel || health?.ollama?.active_model || ""} onChange={(event) => onModelChange?.(event.target.value)} aria-label="Select AI model">
           {modelNames.map((name) => <option key={name} value={name}>{name}</option>)}
         </select>
-        <span className={`model-status-dot ${isHealthy ? "online" : "offline"}`} aria-label={isHealthy ? "Ollama online" : "Ollama offline"} />
+        <button
+          type="button"
+          className="model-status-dot-btn"
+          onClick={() => onRetryHealth?.()}
+          title={statusInfo.tooltip}
+          aria-label={statusInfo.tooltip}
+        >
+          <span className={`model-status-dot ${statusInfo.state}`} />
+        </button>
         <div className="header-more">
           <button type="button" className="header-icon-button" onClick={() => setMoreOpen((value) => !value)} aria-expanded={moreOpen} aria-label="More conversation options" title="More">
             <MoreVertical size={16} />

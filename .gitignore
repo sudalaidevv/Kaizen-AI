@@ -1,3 +1,12 @@
 venv/
 .env
+.env.*
+!.env.example
 __pycache__/
+.pytest_cache/
+.kaizen_session_secret
+kaizen_users.json
+kaizen_settings.json
+kaizen_user_settings.json
+kaizen-frontend/dist/
+kaizen-frontend/node_modules/

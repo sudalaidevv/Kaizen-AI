@@ -39,6 +39,7 @@ def _secret() -> bytes:
 
 def _load_users() -> Dict[str, Dict[str, str]]:
     if not USERS_FILE.exists():
+        _save_users({})
         return {}
     try:
         data = json.loads(USERS_FILE.read_text(encoding="utf-8"))

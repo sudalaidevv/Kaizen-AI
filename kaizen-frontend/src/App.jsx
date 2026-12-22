@@ -41,6 +41,7 @@ function App() {
   const [conversations, setConversations] = useState([]);
   const [activeConversationId, setActiveConversationId] = useState(null);
   const [health, setHealth] = useState(null);
+  const [healthStatus, setHealthStatus] = useState("unknown");
   const [panelOpen, setPanelOpen] = useState(false);
   const [panelTab, setPanelTab] = useState("settings");
   const [pendingAction, setPendingAction] = useState(null);
@@ -78,6 +79,7 @@ function App() {
     } catch { return false; }
   });
   const [selectedModel, setSelectedModel] = useState(() => localStorage.getItem("kaizen-selected-model") || "");
+  const selectedModelRef = useRef(selectedModel);
   const [attachments, setAttachments] = useState([]);
   const [localConversations, setLocalConversations] = useState([]);
   const messagesEndRef = useRef(null);
@@ -255,13 +257,44 @@ function App() {
   }, []);
 
   useEffect(() => {
+    selectedModelRef.current = selectedModel;
+  }, [selectedModel]);
+
+  const refreshHealth = useCallback(async ({ refresh = false, modelOverride = null, showChecking = false } = {}) => {
+    if (showChecking) setHealthStatus("checking");
+    const params = new URLSearchParams();
+    const targetModel = modelOverride ?? selectedModelRef.current;
+    if (targetModel) params.set("model", targetModel);
+    if (refresh) params.set("refresh", "true");
+    const query = params.toString();
+    try {
+      const res = await fetch(`${API_BASE_URL}/health${query ? `?${query}` : ""}`);
+      if (!res.ok) throw new Error("Health check failed");
+      const data = await res.json();
+      setHealth(data);
+      setHealthStatus("checked");
+      return data;
+    } catch {
+      setHealth(null);
+      setHealthStatus("error");
+      return null;
+    }
+  }, []);
+
+  useEffect(() => {
     if (!authUser) return;
     let active = true;
+    queueMicrotask(() => {
+      if (active) setHealthStatus("checking");
+    });
     const loadConversationsAndSettings = async () => {
       try {
+        const params = new URLSearchParams();
+        if (selectedModelRef.current) params.set("model", selectedModelRef.current);
+        const healthUrl = `${API_BASE_URL}/health${params.toString() ? `?${params.toString()}` : ""}`;
         const [conversationRes, healthRes, settingsRes] = await Promise.all([
           fetch(`${API_BASE_URL}/conversations`, { headers: authHeaders(), credentials: "include" }),
-          fetch(`${API_BASE_URL}/health`),
+          fetch(healthUrl),
           fetch(`${API_BASE_URL}/settings`, { headers: authHeaders(), credentials: "include" }),
         ]);
         if (!active) return;
@@ -275,30 +308,46 @@ function App() {
           const data = await conversationRes.json();
           setConversations(data.conversations || []);
         }
-        if (healthRes.ok) setHealth(await healthRes.json());
+        if (healthRes.ok) {
+          setHealth(await healthRes.json());
+          setHealthStatus("checked");
+        } else {
+          setHealth(null);
+          setHealthStatus("error");
+        }
         if (settingsRes.ok) {
           const settingsData = await settingsRes.json();
           if (settingsData.settings) applySettings(settingsData.settings);
         }
       } catch (error) {
         console.error("KAIZEN status error:", error);
-        if (active) setHealth(null);
+        if (active) {
+          setHealth(null);
+          setHealthStatus("error");
+        }
       }
     };
     loadConversationsAndSettings();
-    const interval = window.setInterval(async () => {
-      try {
-        const res = await fetch(`${API_BASE_URL}/health`);
-        if (res.ok && active) setHealth(await res.json());
-      } catch {
-        if (active) setHealth(null);
-      }
+    const interval = window.setInterval(() => {
+      if (active) refreshHealth({ refresh: false });
     }, 30000);
+    const handleOnline = () => {
+      if (active) refreshHealth({ refresh: true, showChecking: true });
+    };
+    const handleVisibility = () => {
+      if (active && document.visibilityState === "visible") {
+        refreshHealth({ refresh: false });
+      }
+    };
+    window.addEventListener("online", handleOnline);
+    document.addEventListener("visibilitychange", handleVisibility);
     return () => {
       active = false;
       window.clearInterval(interval);
+      window.removeEventListener("online", handleOnline);
+      document.removeEventListener("visibilitychange", handleVisibility);
     };
-  }, [authUser, authHeaders, applySettings]);
+  }, [authUser, authHeaders, applySettings, refreshHealth]);
 
   const scrollToBottomIfNear = useCallback(() => {
     const container = messagesContainerRef.current;
@@ -387,7 +436,7 @@ function App() {
   }, [authUser?.id, localConversations]);
 
   const refreshConversations = async () => {
-    const response = await fetch(`${API_BASE_URL}/conversations`, { headers: authHeaders() });
+    const response = await fetch(`${API_BASE_URL}/conversations`, { headers: authHeaders(), credentials: "include" });
     if (response.ok) {
       const data = await response.json();
       setConversations([...(data.conversations || []), ...localConversations]);
@@ -399,6 +448,7 @@ function App() {
       const response = await fetch(`${API_BASE_URL}/conversations`, {
         method: "POST",
         headers: authHeaders({ "Content-Type": "application/json" }),
+        credentials: "include",
         body: JSON.stringify({ title: "New Conversation" }),
       });
       if (!response.ok) throw new Error("Could not create conversation");
@@ -427,6 +477,7 @@ function App() {
         fetch(`${API_BASE_URL}/conversations`, {
           method: "POST",
           headers: authHeaders({ "Content-Type": "application/json" }),
+          credentials: "include",
           body: JSON.stringify({ title: "New Conversation" }),
         }).then((response) => response.ok ? response.json() : null).then((data) => {
           if (!data?.conversation) return;
@@ -645,8 +696,16 @@ function App() {
             setPanelTab("actions");
             setPanelOpen(true);
           }
+          const finalAnswer = event.answer || streamedText;
+          if (
+            finalAnswer.includes("cannot connect to Ollama") ||
+            finalAnswer.includes("Ollama API error") ||
+            finalAnswer.includes("cannot connect to the Gemini API")
+          ) {
+            refreshHealth({ refresh: true });
+          }
           if (appSettings?.voice_enabled !== false) {
-            voice.speakResponse(event.answer || streamedText);
+            voice.speakResponse(finalAnswer);
           }
         }
       };
@@ -685,6 +744,7 @@ function App() {
           role: "assistant",
           message: "Sorry! I am unable to connect to my AI brain. Please try again.",
         }));
+        refreshHealth({ refresh: true });
       }
       setProcessingPhase("");
       setIsResearching(false);
@@ -746,6 +806,7 @@ function App() {
     const response = await fetch(`${API_BASE_URL}/feedback`, {
       method: "POST",
       headers: authHeaders({ "Content-Type": "application/json" }),
+      credentials: "include",
       body: JSON.stringify({
         question,
         answer,
@@ -780,7 +841,7 @@ function App() {
   const clearAllConversations = async () => {
     if (!window.confirm("Delete all conversations? This cannot be undone.")) return;
     await Promise.all(conversations.map((conversation) =>
-      fetch(`${API_BASE_URL}/conversations/${conversation.id}`, { method: "DELETE", headers: authHeaders() })
+      fetch(`${API_BASE_URL}/conversations/${conversation.id}`, { method: "DELETE", headers: authHeaders(), credentials: "include" })
     ));
     setConversations([]);
     setLocalConversations([]);
@@ -792,15 +853,19 @@ function App() {
 
   const handleModelChange = async (model) => {
     setSelectedModel(model);
+    setHealthStatus("checking");
     try {
       await fetch(`${API_BASE_URL}/settings`, {
         method: "PUT",
         headers: authHeaders({ "Content-Type": "application/json" }),
+        credentials: "include",
         body: JSON.stringify({ model }),
       });
     } catch {
       setToast("Model saved locally; backend update failed");
       window.setTimeout(() => setToast(null), 2200);
+    } finally {
+      refreshHealth({ refresh: true, modelOverride: model, showChecking: true });
     }
   };
 
@@ -990,6 +1055,9 @@ function App() {
         <Header
           setOpen={setOpen}
           health={health}
+          healthStatus={healthStatus}
+          isModelLoading={loading}
+          onRetryHealth={() => refreshHealth({ refresh: true, showChecking: true })}
           chatTitle={conversations.find((item) => item.id === activeConversationId)?.title}
           selectedModel={selectedModel}
           models={health?.ollama?.models}

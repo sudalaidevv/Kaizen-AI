@@ -802,16 +802,49 @@ button { color: inherit; }
   color: #f1f3f7;
 }
 
+.model-status-dot-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+}
+
+.model-status-dot-btn:hover {
+  background: rgba(255, 255, 255, 0.06);
+}
+
 .model-status-dot {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: #ffb86b;
+  background: #7d8594;
+  transition: background-color 0.2s ease, box-shadow 0.2s ease;
 }
 
 .model-status-dot.online {
   background: #54cf91;
   box-shadow: 0 0 8px rgba(84,207,145,.35);
+}
+
+.model-status-dot.checking {
+  background: #ffb86b;
+  box-shadow: 0 0 8px rgba(255,184,107,.35);
+  animation: dotPulse 1.2s ease-in-out infinite;
+}
+
+.model-status-dot.offline {
+  background: #f06c75;
+  box-shadow: 0 0 8px rgba(240,108,117,.35);
+}
+
+.model-status-dot.unknown {
+  background: #7d8594;
 }
 
 .model-selector {

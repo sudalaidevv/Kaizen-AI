@@ -16,7 +16,10 @@ from app.core.config import (
     SETTINGS,
     SUPABASE_KEY,
     SUPABASE_URL,
+    get_user_settings,
+    is_deployed_server,
     update_settings,
+    update_user_settings,
 )
 from app.core.models import (
     ActionConfirmRequest,
@@ -97,6 +100,26 @@ def verify_api_key(x_kaizen_key: Optional[str] = Header(default=None)):
     """Enforce X-Kaizen-Key authentication only when KAIZEN_API_KEY is configured."""
     if KAIZEN_API_KEY and x_kaizen_key != KAIZEN_API_KEY:
         raise HTTPException(status_code=401, detail="Unauthorized API request")
+
+
+def is_admin_user(user: dict) -> bool:
+    """Return True if the authenticated user is a configured admin."""
+    admin_emails = {
+        email.strip().lower()
+        for email in os.getenv("KAIZEN_ADMIN_EMAIL", "").split(",")
+        if email.strip()
+    }
+    user_email = str(user.get("email", "")).strip().lower()
+    return user.get("role") == "admin" or (bool(user_email) and user_email in admin_emails)
+
+
+def _require_local_or_admin(current_user: dict) -> None:
+    """Block local file/app actions for non-admin users on deployed servers."""
+    if is_deployed_server() and not is_admin_user(current_user):
+        raise HTTPException(
+            status_code=403,
+            detail="Local file access and app opening are disabled for other users on the deployed server.",
+        )
 
 
 router = APIRouter(dependencies=[Depends(verify_api_key)])
@@ -295,8 +318,8 @@ def home_route():
 
 
 @router.get("/health")
-def health_route():
-    ai = get_ai_status()
+def health_route(model: Optional[str] = None, refresh: bool = False):
+    ai = get_ai_status(force_refresh=refresh, model=model)
     rag = get_rag_status()
     database = {
         "configured": bool(SUPABASE_URL and SUPABASE_KEY),
@@ -305,8 +328,9 @@ def health_route():
         "feedback_schema_ready": is_feedback_schema_ready(),
         "action_logs_schema_ready": is_action_log_schema_ready(),
     }
+    is_healthy = bool(ai.get("reachable") and ai.get("model_available", True))
     return {
-        "status": "healthy" if ai["reachable"] else "degraded",
+        "status": "healthy" if is_healthy else "degraded",
         "service": "KAIZEN AI",
         "ai_provider": ai,
         "ollama": ai,
@@ -317,13 +341,17 @@ def health_route():
 
 
 @router.get("/models")
-def models_route():
-    ai = get_ai_status()
+def models_route(model: Optional[str] = None, refresh: bool = False):
+    ai = get_ai_status(force_refresh=refresh, model=model)
     return {
         "status": "success",
         "provider": ai.get("provider", "ollama"),
+        "environment": ai.get("environment", "local"),
         "active_model": ai["active_model"],
         "installed_models": ai["models"],
+        "running_models": ai.get("running_models", []),
+        "model_available": ai.get("model_available", False),
+        "model_loaded": ai.get("model_loaded", False),
         "embedding_model": get_active_embedding_model(),
         "ollama_reachable": ai["reachable"],
         "ai_reachable": ai["reachable"],
@@ -563,48 +591,63 @@ def feedback_create_route(request: FeedbackRequest, current_user=Depends(get_cur
             correction=request.correction,
             failure_category=request.failure_category,
             conversation_id=request.conversation_id,
+            owner_id=current_user["id"],
         )
     except ValueError as err:
         raise HTTPException(status_code=400, detail=str(err))
 
 
 @router.get("/feedback")
-def feedback_list_route(limit: int = 50):
-    return {"status": "success", "feedback": get_feedback_list(limit=min(max(limit, 1), 200))}
+def feedback_list_route(limit: int = 50, current_user=Depends(get_current_user)):
+    return {
+        "status": "success",
+        "feedback": get_feedback_list(limit=min(max(limit, 1), 200), owner_id=current_user["id"]),
+    }
 
 
 @router.get("/feedback/summary")
-def feedback_summary_route():
-    return {"status": "success", **get_evaluation_summary()}
+def feedback_summary_route(current_user=Depends(get_current_user)):
+    return {"status": "success", **get_evaluation_summary(owner_id=current_user["id"])}
 
 
 # ---------- Permissioned Actions, Search & Settings ----------
 
 @router.post("/search")
-def search_route(request: SearchRequest):
+def search_route(request: SearchRequest, current_user=Depends(get_current_user)):
     return web_search(request.query)
 
 
 @router.post("/actions/propose")
-def action_propose_route(request: ActionRequest):
-    proposal = propose_action(request.action, request.target, explanation=request.explanation)
+def action_propose_route(request: ActionRequest, current_user=Depends(get_current_user)):
+    _require_local_or_admin(current_user)
+    proposal = propose_action(
+        request.action,
+        request.target,
+        explanation=request.explanation,
+        owner_id=current_user["id"],
+    )
     return {"status": "success", "pending_action": proposal}
 
 
 @router.post("/actions/confirm")
-def action_confirm_route(request: ActionConfirmRequest):
-    return confirm_action(request.action_id, request.approved)
+def action_confirm_route(request: ActionConfirmRequest, current_user=Depends(get_current_user)):
+    _require_local_or_admin(current_user)
+    return confirm_action(request.action_id, request.approved, owner_id=current_user["id"])
 
 
 @router.get("/actions/logs")
-def action_logs_route(limit: int = 30):
-    return {"status": "success", "logs": get_action_logs(limit=min(max(limit, 1), 100))}
+def action_logs_route(limit: int = 30, current_user=Depends(get_current_user)):
+    return {
+        "status": "success",
+        "logs": get_action_logs(limit=min(max(limit, 1), 100), owner_id=current_user["id"]),
+    }
 
 
 @router.post("/action")
-def action_route(request: ActionRequest):
+def action_route(request: ActionRequest, current_user=Depends(get_current_user)):
+    _require_local_or_admin(current_user)
     if request.action == "open_app":
-        proposal = propose_action("open_app", request.target)
+        proposal = propose_action("open_app", request.target, owner_id=current_user["id"])
         return {
             "status": "success",
             "message": "Approval required before this action can execute.",
@@ -621,12 +664,13 @@ def action_route(request: ActionRequest):
 
 @router.get("/settings")
 def settings_route(current_user=Depends(get_current_user)):
-    return {"status": "success", "settings": SETTINGS}
+    return {"status": "success", "settings": get_user_settings(current_user["id"])}
 
 
 @router.put("/settings")
 def settings_update_route(request: SettingsUpdateRequest, current_user=Depends(get_current_user)):
-    updated = update_settings(request.model_dump(exclude_none=True))
+    updates = request.model_dump(exclude_none=True)
+    updated = update_user_settings(current_user["id"], updates)
     return {"status": "success", "settings": updated}
 
 
@@ -674,4 +718,5 @@ def agent_message_route(request: ChatRequest, current_user=Depends(get_current_u
 
 @router.post("/agent/confirm")
 def agent_confirm_route(request: ActionConfirmRequest, current_user=Depends(get_current_user)):
-    return confirm_pending_action(request.action_id, request.approved)
+    _require_local_or_admin(current_user)
+    return confirm_pending_action(request.action_id, request.approved, owner_id=current_user["id"])

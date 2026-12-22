@@ -55,6 +55,7 @@ MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 ALLOWED_UPLOAD_EXTENSIONS = {".txt", ".md", ".csv", ".json", ".pdf"}
 
 SETTINGS_FILE = BASE_DIR / "kaizen_settings.json"
+USER_SETTINGS_FILE = BASE_DIR / "kaizen_user_settings.json"
 
 DEFAULT_SETTINGS = {
     "model": AI_MODEL,
@@ -113,6 +114,54 @@ def update_settings(updates):
         with open(SETTINGS_FILE, "w", encoding="utf-8") as file:
             json.dump(SETTINGS, file, indent=4)
         return SETTINGS.copy()
+
+
+def is_deployed_server() -> bool:
+    """Return True when running on a deployed cloud server such as Render."""
+    return (
+        os.getenv("RENDER", "").strip().lower() in {"1", "true", "yes"}
+        or bool(os.getenv("RENDER_SERVICE_ID", "").strip())
+        or os.getenv("KAIZEN_ENV", "").strip().lower() in {"production", "cloud", "deployed"}
+    )
+
+
+def _load_all_user_settings() -> dict:
+    if not USER_SETTINGS_FILE.exists():
+        return {}
+    try:
+        with open(USER_SETTINGS_FILE, "r", encoding="utf-8") as file:
+            data = json.load(file)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def get_user_settings(owner_id: str = None) -> dict:
+    """Return effective settings for a specific user (global defaults + per-user overrides)."""
+    if not owner_id:
+        return SETTINGS.copy()
+    with settings_lock:
+        all_user_settings = _load_all_user_settings()
+        user_overrides = all_user_settings.get(owner_id, {})
+        if not isinstance(user_overrides, dict):
+            user_overrides = {}
+        return {**SETTINGS, **user_overrides}
+
+
+def update_user_settings(owner_id: str, updates: dict) -> dict:
+    """Persist per-user settings overrides without mutating global settings for other users."""
+    if not owner_id:
+        return update_settings(updates)
+    with settings_lock:
+        all_user_settings = _load_all_user_settings()
+        current_user = all_user_settings.get(owner_id, {})
+        if not isinstance(current_user, dict):
+            current_user = {}
+        current_user.update(updates)
+        all_user_settings[owner_id] = current_user
+        with open(USER_SETTINGS_FILE, "w", encoding="utf-8") as file:
+            json.dump(all_user_settings, file, indent=4)
+        return {**SETTINGS, **current_user}
 
 
 SETTINGS = load_settings()

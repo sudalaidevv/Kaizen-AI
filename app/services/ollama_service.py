@@ -25,7 +25,7 @@ logger = logging.getLogger("KAIZEN")
 _session = requests.Session()
 _status_lock = threading.Lock()
 _last_status_check = 0.0
-_cached_status: Optional[Dict[str, object]] = None
+_cached_tags_and_ps: Optional[Dict[str, object]] = None
 _STATUS_CACHE_TTL = 10.0
 
 
@@ -67,45 +67,90 @@ def _is_duplicate_request(request_id: str) -> bool:
     return False
 
 
-def check_ollama_connection() -> Dict[str, object]:
-    """Check whether Ollama is reachable, with cached status for performance."""
-    global _last_status_check, _cached_status
-    now = time.monotonic()
-    with _status_lock:
-        if _cached_status is not None and now - _last_status_check < _STATUS_CACHE_TTL:
-            return dict(_cached_status)
+def _is_model_in_list(target_model: str, available_models: List[str]) -> bool:
+    """Return True if target_model matches an installed or running Ollama model."""
+    target = (target_model or "").strip()
+    if not target or not available_models:
+        return False
+    if target in available_models:
+        return True
+    if ":" not in target and f"{target}:latest" in available_models:
+        return True
+    return False
 
-    try:
-        resp = _session.get(f"{OLLAMA_BASE_URL}/api/tags", timeout=3)
-        resp.raise_for_status()
-        models = [m.get("name") for m in resp.json().get("models", []) if m.get("name")]
-        result = {
-            "reachable": True,
-            "models": models,
-            "active_model": _get_active_model(),
-            "embedding_model": _get_active_embedding_model(),
-            "model_available": _get_active_model() in models or any(
-                m.startswith(_get_active_model().split(":")[0]) for m in models
-            ),
-            "embedding_available": _get_active_embedding_model() in models or any(
-                m.startswith(_get_active_embedding_model().split(":")[0]) for m in models
-            ),
-        }
+
+def _is_local_ollama_url(url: str) -> bool:
+    lowered = (url or "").lower()
+    return "127.0.0.1" in lowered or "localhost" in lowered
+
+
+def check_ollama_connection(
+    force_refresh: bool = False,
+    model: Optional[str] = None,
+) -> Dict[str, object]:
+    """Check whether Ollama is reachable (/api/tags) and which models are loaded (/api/ps)."""
+    global _last_status_check, _cached_tags_and_ps
+    active_model = (model or "").strip() or _get_active_model()
+    embed_model = _get_active_embedding_model()
+    now = time.monotonic()
+
+    cached_snapshot = None
+    if not force_refresh:
         with _status_lock:
-            _cached_status = result
-            _last_status_check = now
-        return result
-    except Exception as error:
-        result = {
-            "reachable": False,
-            "models": [],
-            "active_model": _get_active_model(),
-            "embedding_model": _get_active_embedding_model(),
-            "model_available": False,
-            "embedding_available": False,
-            "error": str(error),
-        }
-        return result
+            if _cached_tags_and_ps is not None and now - _last_status_check < _STATUS_CACHE_TTL:
+                cached_snapshot = dict(_cached_tags_and_ps)
+
+    if cached_snapshot is None:
+        try:
+            resp = _session.get(f"{OLLAMA_BASE_URL}/api/tags", timeout=3)
+            resp.raise_for_status()
+            models = [m.get("name") for m in resp.json().get("models", []) if m.get("name")]
+
+            running_models: List[str] = []
+            try:
+                ps_resp = _session.get(f"{OLLAMA_BASE_URL}/api/ps", timeout=2)
+                if ps_resp.ok:
+                    running_models = [
+                        m.get("name") for m in ps_resp.json().get("models", []) if m.get("name")
+                    ]
+            except Exception as ps_error:
+                logger.debug("Ollama /api/ps check skipped: %s", ps_error)
+
+            cached_snapshot = {
+                "reachable": True,
+                "models": models,
+                "running_models": running_models,
+            }
+            with _status_lock:
+                _cached_tags_and_ps = cached_snapshot
+                _last_status_check = now
+        except Exception as error:
+            return {
+                "reachable": False,
+                "models": [],
+                "running_models": [],
+                "active_model": active_model,
+                "embedding_model": embed_model,
+                "model_available": False,
+                "model_loaded": False,
+                "embedding_available": False,
+                "is_local_url": _is_local_ollama_url(OLLAMA_BASE_URL),
+                "error": str(error),
+            }
+
+    models = list(cached_snapshot.get("models", []))
+    running_models = list(cached_snapshot.get("running_models", []))
+    return {
+        "reachable": True,
+        "models": models,
+        "running_models": running_models,
+        "active_model": active_model,
+        "embedding_model": embed_model,
+        "model_available": _is_model_in_list(active_model, models),
+        "model_loaded": _is_model_in_list(active_model, running_models),
+        "embedding_available": _is_model_in_list(embed_model, models),
+        "is_local_url": _is_local_ollama_url(OLLAMA_BASE_URL),
+    }
 
 
 def _clean_answer(answer: str) -> str:
@@ -297,6 +342,9 @@ def warmup_model() -> None:
 
 
 
-def get_ollama_status() -> Dict[str, object]:
-    """Check whether Ollama is reachable and list installed models."""
-    return check_ollama_connection()
+def get_ollama_status(
+    force_refresh: bool = False,
+    model: Optional[str] = None,
+) -> Dict[str, object]:
+    """Check whether Ollama is reachable and list installed/running models."""
+    return check_ollama_connection(force_refresh=force_refresh, model=model)

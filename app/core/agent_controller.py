@@ -452,9 +452,9 @@ def _detect_tool_invocation(question: str) -> Optional[Dict[str, Any]]:
     return None
 
 
-def confirm_pending_action(action_id: str, approved: bool) -> Dict[str, Any]:
+def confirm_pending_action(action_id: str, approved: bool, owner_id: Optional[str] = None) -> Dict[str, Any]:
     """Confirm or reject a pending tool action."""
-    return confirm_action(action_id, approved)
+    return confirm_action(action_id, approved, owner_id=owner_id)
 
 
 def get_available_tools() -> List[Dict[str, Any]]:

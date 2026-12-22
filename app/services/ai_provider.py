@@ -34,19 +34,44 @@ def get_active_provider() -> str:
     return "ollama"
 
 
-def check_ai_connection() -> Dict[str, object]:
+def check_ai_connection(
+    force_refresh: bool = False,
+    model: Optional[str] = None,
+) -> Dict[str, object]:
     """Check connectivity and model availability for the active AI provider."""
     provider = get_active_provider()
+    is_cloud_env = bool(os.getenv("RENDER", "").strip())
+    environment = "cloud" if is_cloud_env else "local"
+
     if provider == "gemini":
-        status = gemini_service.check_gemini_connection()
-        return {**status, "provider": "gemini"}
-    status = ollama_service.check_ollama_connection()
-    return {**status, "provider": "ollama"}
+        status = gemini_service.check_gemini_connection(force_refresh=force_refresh)
+        return {
+            **status,
+            "provider": "gemini",
+            "environment": environment,
+            "running_models": [status.get("active_model")] if status.get("model_available") else [],
+            "model_loaded": bool(status.get("model_available")),
+            "local_only_unreachable": False,
+        }
+
+    status = ollama_service.check_ollama_connection(force_refresh=force_refresh, model=model)
+    local_only_unreachable = bool(
+        is_cloud_env and not status.get("reachable") and status.get("is_local_url")
+    )
+    return {
+        **status,
+        "provider": "ollama",
+        "environment": environment,
+        "local_only_unreachable": local_only_unreachable,
+    }
 
 
-def get_ai_status() -> Dict[str, object]:
+def get_ai_status(
+    force_refresh: bool = False,
+    model: Optional[str] = None,
+) -> Dict[str, object]:
     """Alias for check_ai_connection."""
-    return check_ai_connection()
+    return check_ai_connection(force_refresh=force_refresh, model=model)
 
 
 def generate_chat(

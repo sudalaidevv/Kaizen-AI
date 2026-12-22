@@ -32,6 +32,7 @@ _action_lock = threading.Lock()
 _pending_actions: Dict[str, Dict[str, object]] = {}
 _fallback_logs: List[Dict[str, object]] = []
 _action_schema_supported: Optional[bool] = None
+_action_owner_col_supported: Optional[bool] = None
 
 
 def _now_iso() -> str:
@@ -62,7 +63,9 @@ def _record_action_log(
     explanation: str = "",
     details: str = "",
     approved_by_user: bool = False,
+    owner_id: Optional[str] = None,
 ) -> Dict[str, object]:
+    global _action_owner_col_supported
     entry: Dict[str, object] = {
         "action_type": action_type,
         "target": target,
@@ -70,15 +73,32 @@ def _record_action_log(
         "explanation": explanation,
         "details": details,
         "approved_by_user": approved_by_user,
+        "owner_id": owner_id,
         "created_at": _now_iso(),
     }
     if _is_action_schema_ready():
         try:
-            res = supabase.table("action_logs").insert(entry).execute()
+            payload = dict(entry)
+            if _action_owner_col_supported is False or owner_id is None:
+                payload.pop("owner_id", None)
+            res = supabase.table("action_logs").insert(payload).execute()
+            if "owner_id" in payload:
+                _action_owner_col_supported = True
             if res.data:
                 return res.data[0]
         except Exception as error:
-            logger.warning("Action log DB insert failed: %s", error)
+            if owner_id is not None and _action_owner_col_supported is not False:
+                _action_owner_col_supported = False
+                try:
+                    payload = dict(entry)
+                    payload.pop("owner_id", None)
+                    res = supabase.table("action_logs").insert(payload).execute()
+                    if res.data:
+                        return res.data[0]
+                except Exception as inner_error:
+                    logger.warning("Action log DB insert failed: %s", inner_error)
+            else:
+                logger.warning("Action log DB insert failed: %s", error)
 
     with _action_lock:
         _fallback_logs.insert(0, entry)
@@ -86,21 +106,20 @@ def _record_action_log(
     return entry
 
 
-def get_action_logs(limit: int = 30) -> List[Dict[str, object]]:
+def get_action_logs(limit: int = 30, owner_id: Optional[str] = None) -> List[Dict[str, object]]:
     if _is_action_schema_ready():
         try:
-            res = (
-                supabase.table("action_logs")
-                .select("*")
-                .order("id", desc=True)
-                .limit(limit)
-                .execute()
-            )
+            query = supabase.table("action_logs").select("*")
+            if owner_id is not None and _action_owner_col_supported is not False:
+                query = query.eq("owner_id", owner_id)
+            res = query.order("id", desc=True).limit(limit).execute()
             return res.data or []
         except Exception as error:
             logger.warning("Action log DB read failed: %s", error)
     with _action_lock:
-        return list(_fallback_logs[:limit])
+        if owner_id is None:
+            return list(_fallback_logs[:limit])
+        return [entry for entry in _fallback_logs if entry.get("owner_id") == owner_id][:limit]
 
 
 def _is_forbidden_path(relative_path: Path) -> bool:
@@ -202,27 +221,27 @@ def read_workspace_file(relative_path: str) -> Dict[str, object]:
 
 # ---------- Modifying / system operations (audited + permission-gated) ----------
 
-def open_allowed_app(app_name: str, approved_by_user: bool = False) -> Dict[str, object]:
+def open_allowed_app(app_name: str, approved_by_user: bool = False, owner_id: Optional[str] = None) -> Dict[str, object]:
     name = app_name.strip().lower()
     if name not in _application_paths():
-        _record_action_log("open_app", app_name, "denied", "Application not in allowlist.", approved_by_user=approved_by_user)
+        _record_action_log("open_app", app_name, "denied", "Application not in allowlist.", approved_by_user=approved_by_user, owner_id=owner_id)
         return {"status": "denied", "message": "This application is not in the allowlist."}
 
     executable = next((path for path in _application_paths()[name] if path.exists()), None)
     if executable is None:
-        _record_action_log("open_app", name, "error", "Executable not found on computer.", approved_by_user=approved_by_user)
+        _record_action_log("open_app", name, "error", "Executable not found on computer.", approved_by_user=approved_by_user, owner_id=owner_id)
         return {"status": "error", "message": f"{app_name} was not found on this computer."}
 
     try:
         subprocess.Popen([str(executable)], shell=False)
-        _record_action_log("open_app", name, "success", f"Opened {name}.", str(executable), approved_by_user=approved_by_user)
+        _record_action_log("open_app", name, "success", f"Opened {name}.", str(executable), approved_by_user=approved_by_user, owner_id=owner_id)
         return {"status": "success", "message": f"Opened {app_name}."}
     except OSError as error:
-        _record_action_log("open_app", name, "error", str(error), approved_by_user=approved_by_user)
+        _record_action_log("open_app", name, "error", str(error), approved_by_user=approved_by_user, owner_id=owner_id)
         return {"status": "error", "message": f"Could not open {app_name}."}
 
 
-def open_allowed_folder(folder_target: str, approved_by_user: bool = False) -> Dict[str, object]:
+def open_allowed_folder(folder_target: str, approved_by_user: bool = False, owner_id: Optional[str] = None) -> Dict[str, object]:
     target_key = folder_target.strip().lower()
     allowed_roots = {
         "kaizen": WORKSPACE_ROOT,
@@ -232,51 +251,51 @@ def open_allowed_folder(folder_target: str, approved_by_user: bool = False) -> D
     }
     folder = allowed_roots.get(target_key)
     if folder is None or not folder.exists():
-        _record_action_log("open_folder", folder_target, "denied", "Folder is not in allowed roots.", approved_by_user=approved_by_user)
+        _record_action_log("open_folder", folder_target, "denied", "Folder is not in allowed roots.", approved_by_user=approved_by_user, owner_id=owner_id)
         return {"status": "denied", "message": "Only allowed folders (workspace, desktop, documents) can be opened."}
 
     try:
         subprocess.Popen(["explorer.exe", str(folder)], shell=False)
-        _record_action_log("open_folder", str(folder), "success", f"Opened folder {target_key}.", approved_by_user=approved_by_user)
+        _record_action_log("open_folder", str(folder), "success", f"Opened folder {target_key}.", approved_by_user=approved_by_user, owner_id=owner_id)
         return {"status": "success", "message": f"Opened {target_key} folder."}
     except OSError as error:
-        _record_action_log("open_folder", str(folder), "error", str(error), approved_by_user=approved_by_user)
+        _record_action_log("open_folder", str(folder), "error", str(error), approved_by_user=approved_by_user, owner_id=owner_id)
         return {"status": "error", "message": f"Could not open {folder_target}."}
 
 
-def create_workspace_folder(relative_folder: str, approved_by_user: bool = False) -> Dict[str, object]:
+def create_workspace_folder(relative_folder: str, approved_by_user: bool = False, owner_id: Optional[str] = None) -> Dict[str, object]:
     requested = (WORKSPACE_ROOT / relative_folder).resolve()
     try:
         rel = requested.relative_to(WORKSPACE_ROOT)
     except ValueError:
-        _record_action_log("create_folder", relative_folder, "denied", "Outside workspace.", approved_by_user=approved_by_user)
+        _record_action_log("create_folder", relative_folder, "denied", "Outside workspace.", approved_by_user=approved_by_user, owner_id=owner_id)
         return {"status": "denied", "message": "Folders can only be created inside the KAIZEN workspace."}
 
     if _is_forbidden_path(rel):
-        _record_action_log("create_folder", relative_folder, "denied", "Restricted path.", approved_by_user=approved_by_user)
+        _record_action_log("create_folder", relative_folder, "denied", "Restricted path.", approved_by_user=approved_by_user, owner_id=owner_id)
         return {"status": "denied", "message": "Cannot create folder in restricted path."}
 
     try:
         requested.mkdir(parents=True, exist_ok=True)
-        _record_action_log("create_folder", str(rel), "success", f"Created folder {rel}.", approved_by_user=approved_by_user)
+        _record_action_log("create_folder", str(rel), "success", f"Created folder {rel}.", approved_by_user=approved_by_user, owner_id=owner_id)
         return {"status": "success", "message": f"Folder '{rel}' is ready."}
     except OSError as error:
-        _record_action_log("create_folder", str(rel), "error", str(error), approved_by_user=approved_by_user)
+        _record_action_log("create_folder", str(rel), "error", str(error), approved_by_user=approved_by_user, owner_id=owner_id)
         return {"status": "error", "message": "Could not create folder."}
 
 
-def run_safe_command(command_key: str, approved_by_user: bool = False) -> Dict[str, object]:
+def run_safe_command(command_key: str, approved_by_user: bool = False, owner_id: Optional[str] = None) -> Dict[str, object]:
     cmd = SAFE_READONLY_COMMANDS.get(command_key.strip().lower())
     if not cmd:
-        _record_action_log("run_command", command_key, "denied", "Unknown command blocked.", approved_by_user=approved_by_user)
+        _record_action_log("run_command", command_key, "denied", "Unknown command blocked.", approved_by_user=approved_by_user, owner_id=owner_id)
         return {"status": "denied", "message": "Only pre-approved diagnostic commands are allowed."}
 
     try:
         output = subprocess.check_output(cmd, cwd=str(WORKSPACE_ROOT), text=True, timeout=8, stderr=subprocess.STDOUT)
-        _record_action_log("run_command", command_key, "success", "Executed approved command.", output[:300], approved_by_user=approved_by_user)
+        _record_action_log("run_command", command_key, "success", "Executed approved command.", output[:300], approved_by_user=approved_by_user, owner_id=owner_id)
         return {"status": "success", "output": output.strip()}
     except Exception as error:
-        _record_action_log("run_command", command_key, "error", str(error), approved_by_user=approved_by_user)
+        _record_action_log("run_command", command_key, "error", str(error), approved_by_user=approved_by_user, owner_id=owner_id)
         return {"status": "error", "message": "Command execution failed."}
 
 
@@ -290,7 +309,12 @@ def explain_action(action_type: str, target: str) -> str:
     return descriptions.get(action_type, f"Perform '{action_type}' on '{target}'.")
 
 
-def propose_action(action_type: str, target: str, explanation: Optional[str] = None) -> Dict[str, object]:
+def propose_action(
+    action_type: str,
+    target: str,
+    explanation: Optional[str] = None,
+    owner_id: Optional[str] = None,
+) -> Dict[str, object]:
     """Queue an action for explicit user approval before execution."""
     action_id = str(uuid4())
     clean_explanation = explanation or explain_action(action_type, target)
@@ -300,36 +324,41 @@ def propose_action(action_type: str, target: str, explanation: Optional[str] = N
         "target": target.strip(),
         "explanation": clean_explanation,
         "status": "pending",
+        "owner_id": owner_id,
         "created_at": _now_iso(),
     }
     with _action_lock:
         _pending_actions[action_id] = proposal
-    return proposal
+    return {k: v for k, v in proposal.items() if k != "owner_id"}
 
 
-def confirm_action(action_id: str, approved: bool) -> Dict[str, object]:
+def confirm_action(action_id: str, approved: bool, owner_id: Optional[str] = None) -> Dict[str, object]:
     with _action_lock:
-        proposal = _pending_actions.pop(action_id, None)
-
-    if not proposal:
-        return {"status": "error", "message": "Pending action not found or already handled."}
+        proposal = _pending_actions.get(action_id)
+        if not proposal:
+            return {"status": "error", "message": "Pending action not found or already handled."}
+        proposal_owner = proposal.get("owner_id")
+        if owner_id is not None and proposal_owner is not None and proposal_owner != owner_id:
+            return {"status": "error", "message": "Pending action not found or already handled."}
+        proposal = _pending_actions.pop(action_id)
 
     action_type = str(proposal["action_type"])
     target = str(proposal["target"])
     explanation = str(proposal["explanation"])
+    effective_owner = proposal.get("owner_id") or owner_id
 
     if not approved:
-        _record_action_log(action_type, target, "cancelled", explanation, "User declined action.", approved_by_user=False)
+        _record_action_log(action_type, target, "cancelled", explanation, "User declined action.", approved_by_user=False, owner_id=effective_owner)
         return {"status": "cancelled", "message": f"Cancelled: {explanation}"}
 
     if action_type == "open_app":
-        return open_allowed_app(target, approved_by_user=True)
+        return open_allowed_app(target, approved_by_user=True, owner_id=effective_owner)
     if action_type == "open_folder":
-        return open_allowed_folder(target, approved_by_user=True)
+        return open_allowed_folder(target, approved_by_user=True, owner_id=effective_owner)
     if action_type == "create_folder":
-        return create_workspace_folder(target, approved_by_user=True)
+        return create_workspace_folder(target, approved_by_user=True, owner_id=effective_owner)
     if action_type == "run_command":
-        return run_safe_command(target, approved_by_user=True)
+        return run_safe_command(target, approved_by_user=True, owner_id=effective_owner)
 
-    _record_action_log(action_type, target, "denied", explanation, "Unsupported action type.", approved_by_user=True)
+    _record_action_log(action_type, target, "denied", explanation, "Unsupported action type.", approved_by_user=True, owner_id=effective_owner)
     return {"status": "denied", "message": "This action type is not allowed."}
