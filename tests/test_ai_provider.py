@@ -91,7 +91,7 @@ class AiProviderTests(unittest.TestCase):
         mock_resp.json.return_value = {"embeddings": [{"values": vec_768}]}
 
         with (
-            patch.dict(os.environ, {"AI_PROVIDER": "gemini", "GEMINI_API_KEY": "fake-key"}),
+            patch.dict(os.environ, {"AI_PROVIDER": "gemini","EMBEDDING_PROVIDER": "gemini", "GEMINI_API_KEY": "fake-key"}),
             patch.object(gemini_service._session, "post", return_value=mock_resp) as mock_post,
         ):
             self.assertEqual(embedding_service.get_active_embedding_model(), "gemini-embedding-001")
@@ -194,6 +194,125 @@ class AiProviderTests(unittest.TestCase):
             ollama_service.warmup_model()
             ollama_service.warmup_model()
             self.assertEqual(mock_post.call_count, 1)
+
+    def test_ollama_tunnel_proxy_auth_allowlist_streaming_and_offline(self):
+        import requests
+        from fastapi.testclient import TestClient
+        from scripts import ollama_tunnel_proxy
+
+        self.assertEqual(ollama_tunnel_proxy.PROXY_HOST, "127.0.0.1")
+        client = TestClient(ollama_tunnel_proxy.proxy_app)
+
+        with patch.dict(os.environ, {"OLLAMA_API_KEY": "proxy-secret-token"}):
+            # Missing or wrong Bearer token -> 401
+            self.assertEqual(client.get("/api/tags").status_code, 401)
+            self.assertEqual(
+                client.get("/api/tags", headers={"Authorization": "Bearer wrong"}).status_code,
+                401,
+            )
+
+            # Disallowed paths -> 404 / 405
+            self.assertEqual(
+                client.get("/api/version", headers={"Authorization": "Bearer proxy-secret-token"}).status_code,
+                404,
+            )
+            self.assertEqual(
+                client.delete("/api/tags", headers={"Authorization": "Bearer proxy-secret-token"}).status_code,
+                405,
+            )
+
+            # Oversized body -> 413
+            oversized = b"x" * (ollama_tunnel_proxy.MAX_BODY_BYTES + 1)
+            self.assertEqual(
+                client.post(
+                    "/api/chat",
+                    headers={"Authorization": "Bearer proxy-secret-token"},
+                    content=oversized,
+                ).status_code,
+                413,
+            )
+
+            # Valid GET /api/tags
+            tags_resp = MagicMock()
+            tags_resp.status_code = 200
+            tags_resp.content = b'{"models":[{"name":"qwen3.5:4b"}]}'
+            tags_resp.headers = {"content-type": "application/json"}
+            with patch.object(ollama_tunnel_proxy._session, "get", return_value=tags_resp):
+                res = client.get("/api/tags", headers={"Authorization": "Bearer proxy-secret-token"})
+                self.assertEqual(res.status_code, 200)
+                self.assertIn("qwen3.5:4b", res.text)
+
+            # Valid streaming POST /api/chat
+            stream_resp = MagicMock()
+            stream_resp.status_code = 200
+            stream_resp.headers = {"content-type": "application/x-ndjson"}
+            stream_resp.iter_content.return_value = iter([
+                b'{"message":{"content":"Hello "},"done":false}\n',
+                b'{"message":{"content":"Qwen"},"done":true}\n',
+            ])
+            with patch.object(ollama_tunnel_proxy._session, "post", return_value=stream_resp):
+                res = client.post(
+                    "/api/chat",
+                    headers={"Authorization": "Bearer proxy-secret-token"},
+                    json={"model": "qwen3.5:4b", "messages": [{"role": "user", "content": "Hi"}], "stream": True},
+                )
+                self.assertEqual(res.status_code, 200)
+                self.assertIn("Hello ", res.text)
+                self.assertIn("Qwen", res.text)
+
+            # Valid POST /api/embed
+            embed_resp = MagicMock()
+            embed_resp.status_code = 200
+            embed_resp.content = b'{"embeddings":[[0.25,0.5]]}'
+            embed_resp.headers = {"content-type": "application/json"}
+            with patch.object(ollama_tunnel_proxy._session, "post", return_value=embed_resp):
+                res = client.post(
+                    "/api/embed",
+                    headers={"Authorization": "Bearer proxy-secret-token"},
+                    json={"model": "nomic-embed-text", "input": ["hello"]},
+                )
+                self.assertEqual(res.status_code, 200)
+                self.assertIn("embeddings", res.text)
+
+            # Local Ollama offline -> 503
+            with patch.object(
+                ollama_tunnel_proxy._session,
+                "get",
+                side_effect=requests.exceptions.ConnectionError("refused"),
+            ):
+                res = client.get("/api/tags", headers={"Authorization": "Bearer proxy-secret-token"})
+                self.assertEqual(res.status_code, 503)
+
+    def test_remote_tunnel_offline_and_auth_errors_in_ollama_service(self):
+        import requests
+
+        bad_gateway = MagicMock()
+        bad_gateway.status_code = 502
+        http_502 = requests.exceptions.HTTPError("502 Bad Gateway", response=bad_gateway)
+
+        unauthorized = MagicMock()
+        unauthorized.status_code = 401
+        http_401 = requests.exceptions.HTTPError("401 Unauthorized", response=unauthorized)
+
+        with patch.dict(
+            os.environ,
+            {"AI_PROVIDER": "ollama", "RENDER": "true", "OLLAMA_BASE_URL": "https://tunnel.trycloudflare.com"},
+        ):
+            with patch.object(ollama_service._session, "get", side_effect=http_502):
+                status = ai_provider.check_ai_connection(force_refresh=True, model="qwen3.5:4b")
+                self.assertFalse(status["reachable"])
+                self.assertEqual(status["error_code"], "tunnel_offline")
+
+            with patch.object(ollama_service._session, "get", side_effect=http_401):
+                status = ai_provider.check_ai_connection(force_refresh=True, model="qwen3.5:4b")
+                self.assertFalse(status["reachable"])
+                self.assertEqual(status["error_code"], "auth_failed")
+
+            with patch.object(ollama_service._session, "post", side_effect=http_502):
+                self.assertIn("tunnel is offline", ollama_service.generate_chat([{"role": "user", "content": "Hi"}]))
+
+            with patch.object(ollama_service._session, "post", side_effect=http_401):
+                self.assertIn("authenticate", ollama_service.generate_chat([{"role": "user", "content": "Hi"}]))
 
 
 if __name__ == "__main__":
