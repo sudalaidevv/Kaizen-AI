@@ -58,6 +58,8 @@ BANNED_PHRASES = (
 SERVICE_ERROR_MESSAGES = {
     "KAIZEN received an empty response.",
     "KAIZEN cannot connect to Ollama.",
+    "KAIZEN cannot connect to Ollama (laptop or AI tunnel is offline).",
+    "KAIZEN could not authenticate with the remote Ollama tunnel.",
     "The response is taking longer than expected. Please try once more.",
     "KAIZEN encountered an Ollama API error.",
     "KAIZEN encountered an internal error.",
@@ -148,6 +150,41 @@ def check_ollama_connection(
             with _status_lock:
                 _cached_tags_and_ps = cached_snapshot
                 _last_status_check = now
+        except requests.exceptions.HTTPError as error:
+            status_code = error.response.status_code if error.response is not None else 0
+            if status_code in (401, 403):
+                error_code = "auth_failed"
+            elif status_code in (502, 503, 504):
+                error_code = "tunnel_offline" if not _is_local_ollama_url(base_url) else "local_offline"
+            else:
+                error_code = "api_error"
+            return {
+                "reachable": False,
+                "models": [],
+                "running_models": [],
+                "active_model": active_model,
+                "embedding_model": embed_model,
+                "model_available": False,
+                "model_loaded": False,
+                "embedding_available": False,
+                "is_local_url": _is_local_ollama_url(base_url),
+                "error_code": error_code,
+                "error": str(error),
+            }
+        except requests.exceptions.Timeout as error:
+            return {
+                "reachable": False,
+                "models": [],
+                "running_models": [],
+                "active_model": active_model,
+                "embedding_model": embed_model,
+                "model_available": False,
+                "model_loaded": False,
+                "embedding_available": False,
+                "is_local_url": _is_local_ollama_url(base_url),
+                "error_code": "timeout",
+                "error": str(error),
+            }
         except Exception as error:
             return {
                 "reachable": False,
@@ -159,6 +196,7 @@ def check_ollama_connection(
                 "model_loaded": False,
                 "embedding_available": False,
                 "is_local_url": _is_local_ollama_url(base_url),
+                "error_code": "tunnel_offline" if not _is_local_ollama_url(base_url) else "local_offline",
                 "error": str(error),
             }
 
@@ -248,12 +286,19 @@ def generate_chat(
         return answer or "KAIZEN received an empty response."
     except requests.exceptions.ConnectionError:
         logger.exception("Ollama connection failed")
+        if not _is_local_ollama_url(_get_ollama_base_url()):
+            return "KAIZEN cannot connect to Ollama (laptop or AI tunnel is offline)."
         return "KAIZEN cannot connect to Ollama."
     except requests.exceptions.Timeout:
         logger.exception("Ollama timeout")
         return "The response is taking longer than expected. Please try once more."
-    except requests.exceptions.HTTPError:
+    except requests.exceptions.HTTPError as error:
         logger.exception("Ollama API error")
+        status_code = error.response.status_code if error.response is not None else 0
+        if status_code in (401, 403):
+            return "KAIZEN could not authenticate with the remote Ollama tunnel."
+        if status_code in (502, 503, 504) and not _is_local_ollama_url(_get_ollama_base_url()):
+            return "KAIZEN cannot connect to Ollama (laptop or AI tunnel is offline)."
         return "KAIZEN encountered an Ollama API error."
     except Exception:
         logger.exception("KAIZEN generation error")
@@ -341,13 +386,22 @@ def stream_chat(
                     break
     except requests.exceptions.ConnectionError:
         logger.exception("Ollama streaming connection failed")
-        yield "KAIZEN cannot connect to Ollama."
+        if not _is_local_ollama_url(_get_ollama_base_url()):
+            yield "KAIZEN cannot connect to Ollama (laptop or AI tunnel is offline)."
+        else:
+            yield "KAIZEN cannot connect to Ollama."
     except requests.exceptions.Timeout:
         logger.exception("Ollama streaming timeout")
         yield "The response is taking longer than expected. Please try once more."
-    except requests.exceptions.HTTPError:
+    except requests.exceptions.HTTPError as error:
         logger.exception("Ollama streaming API error")
-        yield "KAIZEN encountered an Ollama API error."
+        status_code = error.response.status_code if error.response is not None else 0
+        if status_code in (401, 403):
+            yield "KAIZEN could not authenticate with the remote Ollama tunnel."
+        elif status_code in (502, 503, 504) and not _is_local_ollama_url(_get_ollama_base_url()):
+            yield "KAIZEN cannot connect to Ollama (laptop or AI tunnel is offline)."
+        else:
+            yield "KAIZEN encountered an Ollama API error."
     except Exception:
         logger.exception("KAIZEN streaming error")
         yield "KAIZEN encountered an internal error."
