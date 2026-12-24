@@ -46,6 +46,18 @@ export function getModelStatusInfo({ health, healthStatus, selectedModel, isMode
         tooltip: "Backend health check failed. Click to retry connection.",
       };
     }
+    if (ai?.error_code === "auth_failed") {
+      return {
+        state: "offline",
+        tooltip: "Remote Ollama tunnel authentication failed. Check OLLAMA_API_KEY on Render. Click to retry.",
+      };
+    }
+    if (ai?.error_code === "tunnel_offline" || (ai?.environment === "cloud" && ai?.is_local_url === false)) {
+      return {
+        state: "offline",
+        tooltip: "Laptop AI server / tunnel is offline. Turn on your laptop, Ollama, and Cloudflare Tunnel, then click to retry.",
+      };
+    }
     return {
       state: "offline",
       tooltip: "Ollama is unreachable. Ensure Ollama is running, then click to retry.",

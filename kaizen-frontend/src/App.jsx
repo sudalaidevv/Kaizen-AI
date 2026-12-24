@@ -699,6 +699,7 @@ function App() {
           const finalAnswer = event.answer || streamedText;
           if (
             finalAnswer.includes("cannot connect to Ollama") ||
+            finalAnswer.includes("authenticate with the remote Ollama") ||
             finalAnswer.includes("Ollama API error") ||
             finalAnswer.includes("cannot connect to the Gemini API")
           ) {

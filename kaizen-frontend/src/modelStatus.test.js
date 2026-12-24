@@ -143,3 +143,45 @@ test("8. Cloud backend unable to reach local Ollama -> offline (red) with explan
   assert.equal(info.state, "offline");
   assert.match(info.tooltip, /cloud backend/i);
 });
+
+test("9. Remote laptop tunnel offline -> offline (red) with clear laptop/tunnel message", () => {
+  const info = getModelStatusInfo({
+    healthStatus: "checked",
+    selectedModel: "qwen3.5:4b",
+    isModelLoading: false,
+    health: {
+      ai_provider: {
+        provider: "ollama",
+        environment: "cloud",
+        is_local_url: false,
+        reachable: false,
+        error_code: "tunnel_offline",
+        models: [],
+        active_model: "qwen3.5:4b",
+      },
+    },
+  });
+  assert.equal(info.state, "offline");
+  assert.match(info.tooltip, /tunnel is offline/i);
+});
+
+test("10. Remote tunnel auth failed -> offline (red) with OLLAMA_API_KEY message", () => {
+  const info = getModelStatusInfo({
+    healthStatus: "checked",
+    selectedModel: "qwen3.5:4b",
+    isModelLoading: false,
+    health: {
+      ai_provider: {
+        provider: "ollama",
+        environment: "cloud",
+        is_local_url: false,
+        reachable: false,
+        error_code: "auth_failed",
+        models: [],
+        active_model: "qwen3.5:4b",
+      },
+    },
+  });
+  assert.equal(info.state, "offline");
+  assert.match(info.tooltip, /OLLAMA_API_KEY/i);
+});
