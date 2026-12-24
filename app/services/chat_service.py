@@ -270,9 +270,9 @@ def synthesize_search_answer(
 
     snippets = "\n\n".join(
         f"[{i}] {item.get('title', 'Untitled')}\nURL: {item.get('url', '')}\n"
-        f"Snippet: {item.get('snippet', '')[:250]}\n"
-        f"Page excerpt: {item.get('page_excerpt', '')[:900]}"
-        for i, item in enumerate(search_results, 1)
+        f"Snippet: {item.get('snippet', '')[:200]}\n"
+        f"Page excerpt: {item.get('page_excerpt', '')[:300]}"
+        for i, item in enumerate(search_results[:3], 1)
     )
     extra_context = (
         "Answer directly using ONLY these search results. Compare important claims across sources, "
